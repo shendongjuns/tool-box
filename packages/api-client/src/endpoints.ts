@@ -18,6 +18,12 @@ import type {
   CreateBackupResponse,
   DeleteBackupResponse,
   RestoreBackupResponse,
+  ApiClientDocResponse,
+  PutApiClientDocRequest,
+  ApiExecuteRequest,
+  ApiLoadTestRequest,
+  ApiLoadTestResult,
+  ApiResponse,
 } from "@toolbox/contracts";
 import type { ApiTransport } from "./types.js";
 
@@ -162,6 +168,28 @@ export function createApi(transport: ApiTransport, options: CreateApiOptions = {
         privateKey: string | null;
         passphrase: string | null;
       }>(`/api/servers/${encodeURIComponent(id)}/credential`, "POST"),
+
+    /* ---------------- API 客户端 ---------------- */
+
+    /** 取接口集合文档（集合 / 请求 / 环境整份 JSON） */
+    getApiClientDoc: () => get<ApiClientDocResponse>("/api/api-client"),
+
+    /** 覆盖保存接口集合文档 */
+    putApiClientDoc: (body: PutApiClientDocRequest) =>
+      send<ApiClientDocResponse>("/api/api-client", "PUT", body),
+
+    /**
+     * 发一次请求（网页端用）。
+     *
+     * 桌面端不调这个：它由 Rust 直接发请求，延迟数字更真、也不受浏览器
+     * 同源策略限制。见 apps/web/src/features/api-client/transport.ts。
+     */
+    executeApiRequest: (body: ApiExecuteRequest) =>
+      send<ApiResponse>("/api/api-client/execute", "POST", body),
+
+    /** 压测（网页端用）。桌面端同样走 Rust。 */
+    runApiLoadTest: (body: ApiLoadTestRequest) =>
+      send<ApiLoadTestResult>("/api/api-client/load-test", "POST", body),
 
     /** 供 transport 注入的客户端标识头 */
     clientHeaders: clientHeader,

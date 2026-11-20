@@ -1,6 +1,6 @@
 {
   "name": "@toolbox/server",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "main": "./dist/index.js",
@@ -20,6 +20,7 @@
     "@node-rs/argon2": "^2.2.2",
     "@toolbox/contracts": "workspace:*",
     "@toolbox/data": "workspace:*",
+    "better-sqlite3": "^13.0.3",
     "drizzle-orm": "^0.45.4",
     "fastify": "^5.12.7",
     "zod": "^4.6.7"

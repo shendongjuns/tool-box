@@ -20,7 +20,7 @@ import { ToolRunner } from "./tool-runner";
  */
 
 /** 自带完整布局的工具（不包默认标题区）。 */
-const SELF_LAYOUT = new Set(["servers"]);
+const SELF_LAYOUT = new Set(["servers", "api-client"]);
 
 export function ToolWorkspace() {
   const { tabs } = useToolTabs();

@@ -1,0 +1,309 @@
+import { Gauge, Loader2, Play } from "lucide-react";
+import type { ApiLoadTestResult } from "@toolbox/contracts";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Field, FieldHint, FieldLabel } from "@/components/ui/field";
+import { cn } from "@/lib/utils";
+import { formatMs, statusTone } from "./doc-model";
+
+/*
+ * 压测面板。
+ *
+ * 只做「固定并发 + 固定时长」：这是最容易被讲清楚的一组参数 ——
+ * 两百个人同时敲门，敲一分钟，看门受不受得了。
+ * 阶梯加压要解释拐点，界面上的信息量成倍增长，收益不成正比。
+ *
+ * 指标只留四个：吞吐（RPS）、延迟分位（P50/P90/P99）、错误率、并发数。
+ * 这四个足以判断「能不能扛」，再多就是给压测平台看的了。
+ */
+
+export interface LoadTestParams {
+  concurrency: number;
+  durationSeconds: number;
+  timeoutMs: number;
+}
+
+export function LoadTestPanel({
+  running,
+  result,
+  error,
+  params,
+  onParamsChange,
+  onStart,
+}: {
+  running: boolean;
+  result: ApiLoadTestResult | null;
+  error: string | null;
+  params: LoadTestParams;
+  onParamsChange: (params: LoadTestParams) => void;
+  onStart: () => void;
+}) {
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* 参数条 */}
+      <div className="flex flex-wrap items-end gap-3 border-b border-border px-3 py-2.5">
+        <Field className="w-24">
+          <FieldLabel htmlFor="load-concurrency">并发数</FieldLabel>
+          <Input
+            id="load-concurrency"
+            type="number"
+            min={1}
+            max={200}
+            value={params.concurrency}
+            disabled={running}
+            onChange={(event) =>
+              onParamsChange({
+                ...params,
+                concurrency: clampNumber(event.target.value, 1, 200, params.concurrency),
+              })
+            }
+            className="h-8 text-xs"
+          />
+        </Field>
+        <Field className="w-24">
+          <FieldLabel htmlFor="load-duration">时长（秒）</FieldLabel>
+          <Input
+            id="load-duration"
+            type="number"
+            min={1}
+            max={60}
+            value={params.durationSeconds}
+            disabled={running}
+            onChange={(event) =>
+              onParamsChange({
+                ...params,
+                durationSeconds: clampNumber(event.target.value, 1, 60, params.durationSeconds),
+              })
+            }
+            className="h-8 text-xs"
+          />
+        </Field>
+        <Field className="w-28">
+          <FieldLabel htmlFor="load-timeout">单请求超时</FieldLabel>
+          <Input
+            id="load-timeout"
+            type="number"
+            min={1}
+            max={120}
+            value={Math.round(params.timeoutMs / 1000)}
+            disabled={running}
+            onChange={(event) =>
+              onParamsChange({
+                ...params,
+                timeoutMs:
+                  clampNumber(event.target.value, 1, 120, Math.round(params.timeoutMs / 1000)) *
+                  1000,
+              })
+            }
+            className="h-8 text-xs"
+          />
+        </Field>
+
+        <div className="ml-auto flex items-center gap-2">
+          {running ? (
+            /* 压测在 Rust / 服务端一次性跑完，中途打断需要额外的取消通道；
+               这里如实显示「跑着」，不摆一个按了没反应的停止键 */
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              压测中，到时间自动结束
+            </span>
+          ) : (
+            <Button size="sm" onClick={onStart}>
+              <Play className="mr-1.5 h-3.5 w-3.5" />
+              开始压测
+            </Button>
+          )}
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3">
+        {running && (
+          <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            正在按 {params.concurrency} 并发跑 {params.durationSeconds} 秒…
+          </div>
+        )}
+
+        {!running && error && (
+          <div className="rounded-lg border border-destructive/40 bg-destructive/8 p-3 text-sm text-destructive">
+            {error}
+          </div>
+        )}
+
+        {!running && !error && !result && (
+          <div className="flex flex-col items-center gap-2 py-10 text-center">
+            <Gauge className="h-6 w-6 text-muted-foreground" />
+            <p className="text-sm text-muted-foreground">
+              调好并发与时长，点「开始压测」看接口扛不扛得住。
+            </p>
+            <FieldHint className="max-w-md">
+              压测会真的向目标地址发请求。对着线上服务跑之前，先想清楚它是不是你的。
+            </FieldHint>
+          </div>
+        )}
+
+        {!running && result && <LoadTestResultView result={result} />}
+      </div>
+    </div>
+  );
+}
+
+function LoadTestResultView({ result }: { result: ApiLoadTestResult }) {
+  const total = result.total || 1;
+  const errorRate = (result.failed / total) * 100;
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Metric label="吞吐" value={result.rps.toFixed(1)} unit="req/s" />
+        <Metric
+          label="成功 / 总数"
+          value={String(result.success) + " / " + String(result.total)}
+          tone={errorRate > 0 ? "warn" : "ok"}
+        />
+        <Metric
+          label="错误率"
+          value={errorRate.toFixed(2)}
+          unit="%"
+          tone={errorRate > 0 ? "warn" : "ok"}
+        />
+        <Metric label="实际时长" value={(result.durationMs / 1000).toFixed(1)} unit="s" />
+      </div>
+
+      <section>
+        <h4 className="mb-2 text-xs font-medium text-muted-foreground">延迟分位</h4>
+        <div className="space-y-1.5">
+          {(
+            [
+              ["P50", result.p50Ms],
+              ["P90", result.p90Ms],
+              ["P99", result.p99Ms],
+              ["最快", result.minMs],
+              ["最慢", result.maxMs],
+            ] as const
+          ).map(([label, value]) => (
+            <PercentBar
+              key={label}
+              label={label}
+              value={value}
+              max={Math.max(result.maxMs, 1)}
+              text={formatMs(value)}
+            />
+          ))}
+        </div>
+        <p className="mt-2 text-[11px] text-muted-foreground">
+          平均 {formatMs(result.meanMs)}。半数请求快于 P50，九成快于 P90 ——
+          尾部就是用户在抱怨的那部分。
+        </p>
+      </section>
+
+      <section>
+        <h4 className="mb-2 text-xs font-medium text-muted-foreground">状态分布</h4>
+        <div className="space-y-1.5">
+          {Object.entries(result.statusCounts)
+            .sort((a, b) => b[1] - a[1])
+            .map(([code, count]) => {
+              const numeric = Number(code);
+              const label = Number.isFinite(numeric) ? code : "网络错误";
+              const tone = Number.isFinite(numeric) ? statusTone(numeric) : "text-destructive";
+              return (
+                <PercentBar
+                  key={code}
+                  label={label}
+                  value={count}
+                  max={result.total || 1}
+                  text={String(count) + " 次"}
+                  labelClassName={tone}
+                />
+              );
+            })}
+        </div>
+      </section>
+
+      {result.errors.length > 0 && (
+        <section>
+          <h4 className="mb-2 text-xs font-medium text-muted-foreground">错误明细</h4>
+          <div className="space-y-1">
+            {result.errors.map((item) => (
+              <div
+                key={item.message}
+                className="flex items-start justify-between gap-3 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs"
+              >
+                <span className="break-all text-destructive">{item.message}</span>
+                <Badge variant="outline" className="shrink-0">
+                  {item.count}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function Metric({
+  label,
+  value,
+  unit,
+  tone,
+}: {
+  label: string;
+  value: string;
+  unit?: string;
+  tone?: "ok" | "warn";
+}) {
+  return (
+    <div className="rounded-lg border border-border bg-[var(--card)] px-3 py-2">
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div
+        className={cn(
+          "mt-0.5 font-mono text-lg font-semibold tabular-nums",
+          tone === "ok" && "text-emerald-600 dark:text-emerald-400",
+          tone === "warn" && "text-amber-600 dark:text-amber-400",
+        )}
+      >
+        {value}
+        {unit && <span className="ml-1 text-xs font-normal text-muted-foreground">{unit}</span>}
+      </div>
+    </div>
+  );
+}
+
+function PercentBar({
+  label,
+  value,
+  max,
+  text,
+  labelClassName,
+}: {
+  label: string;
+  value: number;
+  max: number;
+  text: string;
+  labelClassName?: string;
+}) {
+  const ratio = Math.max(0, Math.min(1, value / (max || 1)));
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      <span className={cn("w-16 shrink-0 font-mono text-muted-foreground", labelClassName)}>
+        {label}
+      </span>
+      <div className="h-2 flex-1 overflow-hidden rounded-full bg-muted">
+        <div
+          className="h-full rounded-full bg-[var(--primary)] transition-[width] duration-300"
+          style={{ width: String(ratio * 100) + "%" }}
+        />
+      </div>
+      <span className="w-20 shrink-0 text-right font-mono tabular-nums">{text}</span>
+    </div>
+  );
+}
+
+/** 输入框里的数字：非法时保留旧值，越界时夹紧 —— 不让空字符串把界面搞崩。 */
+function clampNumber(raw: string, min: number, max: number, fallback: number): number {
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
+}

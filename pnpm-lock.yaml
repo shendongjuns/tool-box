@@ -76,6 +76,9 @@ importers:
       "@toolbox/data":
         specifier: workspace:*
         version: link:../../packages/data
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
@@ -293,6 +296,9 @@ importers:
       "@toolbox/contracts":
         specifier: workspace:*
         version: link:../contracts
+      better-sqlite3:
+        specifier: ^13.0.3
+        version: 13.0.3
       drizzle-orm:
         specifier: ^0.45.4
         version: 0.45.4(@types/better-sqlite3@9.6.0)(better-sqlite3@13.0.3)
@@ -300,9 +306,6 @@ importers:
       "@types/better-sqlite3":
         specifier: ^9.6.0
         version: 9.6.0
-      better-sqlite3:
-        specifier: ^13.0.3
-        version: 13.0.3
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

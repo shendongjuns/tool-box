@@ -1,4 +1,5 @@
 import { z } from "zod";
+import pkg from "../package.json";
 
 const boolish = z
   .union([z.boolean(), z.string()])
@@ -35,7 +36,14 @@ const envSchema = z.object({
    */
   TRUST_PROXY: boolish.default(true),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
-  APP_VERSION: z.string().default("2.0.0"),
+  /*
+   * 版本号默认取 package.json。
+   *
+   * 这里原先硬编码 "2.0.0"，从 2.1 起就没人记得同步 —— 桌面端与网页端都靠
+   * 构建期注入（__APP_VERSION__），服务端这份是第三处真相，索性也收掉。
+   * esbuild 打包时会把 JSON 内联进去，运行时不依赖 package.json 在场。
+   */
+  APP_VERSION: z.string().default(pkg.version),
 });
 
 export type AppConfig = z.infer<typeof envSchema> & {

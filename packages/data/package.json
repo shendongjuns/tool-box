@@ -1,6 +1,6 @@
 {
   "name": "@toolbox/data",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "private": true,
   "type": "module",
   "main": "./src/index.ts",
@@ -16,11 +16,11 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "better-sqlite3": "^13.0.3",
     "drizzle-orm": "^0.45.4",
     "@toolbox/contracts": "workspace:*"
   },
   "devDependencies": {
-    "better-sqlite3": "^13.0.3",
     "@types/better-sqlite3": "^9.6.0",
     "typescript": "^5.9.3",
     "vitest": "^5.0.5"

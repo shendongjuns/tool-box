@@ -18,7 +18,7 @@ export interface Migration {
  * 新增迁移时只追加条目，不要修改已发布的条目 ——
  * 已发布的迁移可能已经在用户机器上执行过了。
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 export const migrations: Migration[] = [
   {
@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS tool_prefs (
   created_at integer NOT NULL,
   updated_at integer NOT NULL,
   last_connected_at integer
+);`,
+  },
+  {
+    idx: 2,
+    tag: "0002_api_client",
+    sql: `CREATE TABLE IF NOT EXISTS api_client_docs (
+  id text PRIMARY KEY NOT NULL,
+  doc text NOT NULL,
+  updated_at integer NOT NULL
 );`,
   },
 ];

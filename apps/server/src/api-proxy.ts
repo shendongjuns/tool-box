@@ -1,0 +1,375 @@
+import type {
+  ApiExecuteRequest,
+  ApiKeyValue,
+  ApiLoadTestRequest,
+  ApiLoadTestResult,
+  ApiResponse,
+} from "@toolbox/contracts";
+
+/*
+ * 服务端代发请求（网页端用）。
+ *
+ * 为什么需要它：浏览器里的 fetch 受同源策略约束，目标接口没给 CORS 头就读不到响应 ——
+ * 而绝大多数真实业务接口不会为「某个调试工具」开 CORS。桌面端由 Rust 直接发请求
+ * （见 apps/desktop/src-tauri/src/apiclient.rs），网页端只能让服务端代为转发。
+ *
+ * 关于 SSRF：这个服务本来就是单用户自建的，登录后的唯一用户能访问的内网地址
+ * 与他本人所在的网络一致，代理没有扩大他的可达范围。因此这里不封内网地址 ——
+ * 恰恰相反，调试内网服务是最常见的用法。防护集中在体积、时长、跳转次数上。
+ */
+
+/** 响应体上限，超出截断。 */
+const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+
+/** 最多跟随的重定向次数。 */
+const MAX_REDIRECTS = 10;
+
+/** 响应头最多保留条数。 */
+const MAX_HEADERS = 200;
+
+/** 压测最多保留的耗时样本数。 */
+const MAX_LATENCY_SAMPLES = 100_000;
+
+/** 压测最多记录的「不同错误信息」条数。 */
+const MAX_ERROR_KINDS = 20;
+
+/** 一次请求的结果，压测复用。 */
+interface Outcome {
+  status: number;
+  statusText: string;
+  headers: { key: string; value: string }[];
+  body: Uint8Array;
+  truncated: boolean;
+  sizeBytes: number;
+  durationMs: number;
+  finalUrl: string;
+  redirects: number;
+}
+
+function errorText(error: unknown): string {
+  if (error instanceof Error) {
+    const cause = (error as { cause?: { code?: string } }).cause;
+    if (error.name === "TimeoutError" || error.name === "AbortError") return "请求超时";
+    if (cause?.code === "ECONNREFUSED") return "无法连接到服务器（连接被拒绝）";
+    if (cause?.code === "ENOTFOUND") return "域名解析失败";
+    if (cause?.code === "EHOSTUNREACH" || cause?.code === "ENETUNREACH") {
+      return "网络不可达（主机或网段不通）";
+    }
+    if (cause?.code === "CERT_HAS_EXPIRED" || cause?.code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE") {
+      return "TLS 证书校验失败";
+    }
+    return `请求失败：${error.message}`;
+  }
+  return "请求失败";
+}
+
+function buildHeaders(headers: ApiKeyValue[]): Headers {
+  const result = new Headers();
+  for (const header of headers) {
+    if (!header.enabled) continue;
+    const key = header.key.trim();
+    if (!key) continue;
+    // 逐条 try：非法头名不该让整次请求失败，跳过即可
+    try {
+      result.append(key, header.value);
+    } catch {
+      // 忽略非法头
+    }
+  }
+  return result;
+}
+
+/** 只发用户写的头 —— 不带上浏览器的 cookie，避免「调试接口」顺带泄露会话。 */
+function buildBody(
+  input: ApiExecuteRequest,
+  method: string,
+): {
+  body?: string;
+  contentType?: string;
+} {
+  if (method === "GET" || method === "HEAD") return {};
+  switch (input.bodyType) {
+    case "none":
+      return {};
+    case "form":
+      return { body: input.body, contentType: "application/x-www-form-urlencoded" };
+    case "text":
+      return { body: input.body, contentType: "text/plain; charset=utf-8" };
+    default:
+      // json 是默认：即使内容不合法也原样发出去，让服务端告诉他错在哪
+      return { body: input.body, contentType: "application/json" };
+  }
+}
+
+async function readBody(response: Response): Promise<{ body: Uint8Array; truncated: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) return { body: new Uint8Array(), truncated: false };
+
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    const remaining = MAX_RESPONSE_BYTES - total;
+    if (remaining <= 0) {
+      truncated = true;
+      break;
+    }
+    if (value.byteLength > remaining) {
+      chunks.push(value.subarray(0, remaining));
+      total += remaining;
+      truncated = true;
+      break;
+    }
+    chunks.push(value);
+    total += value.byteLength;
+  }
+
+  if (truncated) await reader.cancel().catch(() => undefined);
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { body: merged, truncated };
+}
+
+function isBinary(headers: Record<string, string>, body: Uint8Array): boolean {
+  const contentType = headers["content-type"] ?? "";
+  if (contentType) {
+    const lower = contentType.toLowerCase();
+    const textual =
+      lower.startsWith("text/") ||
+      lower.includes("json") ||
+      lower.includes("xml") ||
+      lower.includes("javascript") ||
+      lower.includes("x-www-form-urlencoded") ||
+      lower.includes("csv") ||
+      lower.includes("yaml");
+    if (textual) return false;
+  }
+  if (body.subarray(0, 8192).includes(0)) return true;
+  try {
+    new TextDecoder("utf-8", { fatal: true }).decode(body);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+/** 校验并解析地址：不是 http(s) 一律拒绝。 */
+function parseUrl(raw: string): URL {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new Error("地址格式不正确");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("只支持 http 与 https 地址");
+  }
+  return url;
+}
+
+/** 发一次请求，自己跟随重定向（要统计跳转次数与最终地址）。 */
+export async function performRequest(input: ApiExecuteRequest): Promise<Outcome> {
+  let url = parseUrl(input.url);
+
+  const started = performance.now();
+  let method = input.method;
+  let redirects = 0;
+
+  for (;;) {
+    const signal = AbortSignal.timeout(Math.min(Math.max(input.timeoutMs, 1000), 120_000));
+    const { body, contentType } = buildBody(input, method);
+    const headers = buildHeaders(input.headers);
+    if (body !== undefined && contentType && !headers.has("content-type")) {
+      headers.set("content-type", contentType);
+    }
+
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        method,
+        headers,
+        body,
+        // 自己跟：需要知道跳了几次、最终落到哪
+        redirect: "manual",
+        signal,
+      });
+    } catch (error) {
+      throw new Error(errorText(error));
+    }
+
+    const location = response.headers.get("location");
+    const isRedirect = [301, 302, 303, 307, 308].includes(response.status) && location !== null;
+
+    if (isRedirect && location !== null && redirects < MAX_REDIRECTS) {
+      const next = new URL(location, url);
+      if (next.protocol !== "http:" && next.protocol !== "https:") {
+        throw new Error("重定向到了非 http(s) 地址，已停止");
+      }
+      url = next;
+      redirects += 1;
+      // 303 一律改 GET（HEAD 除外）；301/302 的 POST 改 GET；307/308 原样重发
+      if (response.status === 303 && method !== "HEAD") {
+        method = "GET";
+      } else if ((response.status === 301 || response.status === 302) && method === "POST") {
+        method = "GET";
+      }
+      await response.body?.cancel().catch(() => undefined);
+      continue;
+    }
+
+    const headerEntries: { key: string; value: string }[] = [];
+    for (const [key, value] of response.headers.entries()) {
+      if (headerEntries.length >= MAX_HEADERS) break;
+      headerEntries.push({ key, value });
+    }
+
+    const contentLength = Number(response.headers.get("content-length") ?? "");
+    const { body: raw, truncated } = await readBody(response);
+    const durationMs = performance.now() - started;
+
+    return {
+      status: response.status,
+      statusText: response.statusText,
+      headers: headerEntries,
+      body: raw,
+      truncated,
+      sizeBytes:
+        Number.isFinite(contentLength) && contentLength > 0 ? contentLength : raw.byteLength,
+      durationMs,
+      finalUrl: url.toString(),
+      redirects,
+    };
+  }
+}
+
+function toApiResponse(outcome: Outcome): ApiResponse {
+  const binary = isBinary(
+    Object.fromEntries(outcome.headers.map((item) => [item.key, item.value])),
+    outcome.body,
+  );
+
+  return {
+    status: outcome.status,
+    statusText: outcome.statusText,
+    headers: outcome.headers,
+    body: binary
+      ? Buffer.from(outcome.body).toString("base64")
+      : new TextDecoder("utf-8").decode(outcome.body),
+    bodyEncoding: binary ? "base64" : "text",
+    truncated: outcome.truncated,
+    durationMs: outcome.durationMs,
+    sizeBytes: outcome.sizeBytes,
+    finalUrl: outcome.finalUrl,
+    redirects: outcome.redirects,
+  };
+}
+
+export async function executeOnce(input: ApiExecuteRequest): Promise<ApiResponse> {
+  return toApiResponse(await performRequest(input));
+}
+
+/* ---------------- 压测 ---------------- */
+
+class Stats {
+  total = 0;
+  success = 0;
+  failed = 0;
+  sumMs = 0;
+  minMs = 0;
+  maxMs = 0;
+  latencies: number[] = [];
+  statusCounts = new Map<number, number>();
+  errors = new Map<string, number>();
+
+  record(elapsedMs: number, status: number | null, error?: string): void {
+    this.total += 1;
+    this.sumMs += elapsedMs;
+    if (this.total === 1 || elapsedMs < this.minMs) this.minMs = elapsedMs;
+    if (elapsedMs > this.maxMs) this.maxMs = elapsedMs;
+    if (this.latencies.length < MAX_LATENCY_SAMPLES) this.latencies.push(elapsedMs);
+
+    if (status === null) {
+      this.failed += 1;
+      const key = error ?? "未知错误";
+      if (this.errors.size < MAX_ERROR_KINDS || this.errors.has(key)) {
+        this.errors.set(key, (this.errors.get(key) ?? 0) + 1);
+      }
+      return;
+    }
+
+    this.statusCounts.set(status, (this.statusCounts.get(status) ?? 0) + 1);
+    // 4xx / 5xx 算失败：压测关心的是接口能不能正常服务
+    if (status >= 400) this.failed += 1;
+    else this.success += 1;
+  }
+}
+
+function percentile(sorted: number[], ratio: number): number {
+  if (sorted.length === 0) return 0;
+  const index = Math.min(Math.ceil(sorted.length * ratio) - 1, sorted.length - 1);
+  return sorted[Math.max(index, 0)] ?? 0;
+}
+
+export async function runLoadTest(input: ApiLoadTestRequest): Promise<ApiLoadTestResult> {
+  // 地址在开跑前先校验一次：否则每个 worker 各失败一遍，
+  // 一秒能攒出几万条同样的错误，界面还显示「压测完成」。
+  parseUrl(input.url);
+
+  const concurrency = Math.min(Math.max(input.concurrency, 1), 200);
+  const durationMs = Math.min(Math.max(input.durationSeconds, 1), 60) * 1000;
+  const deadline = Date.now() + durationMs;
+  const stats = new Stats();
+
+  const worker = async (): Promise<void> => {
+    while (Date.now() < deadline) {
+      const sentAt = performance.now();
+      try {
+        const outcome = await performRequest(input);
+        stats.record(performance.now() - sentAt, outcome.status);
+      } catch (error) {
+        // performRequest 已经把底层错误翻译成人话了，这里不再二次包装
+        const message = error instanceof Error ? error.message : "请求失败";
+        stats.record(performance.now() - sentAt, null, message);
+      }
+    }
+  };
+
+  const startedAt = Date.now();
+  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  const elapsed = Date.now() - startedAt;
+
+  stats.latencies.sort((a, b) => a - b);
+
+  const statusCounts: Record<string, number> = {};
+  for (const [code, count] of stats.statusCounts) statusCounts[String(code)] = count;
+
+  const errors = [...stats.errors.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([message, count]) => ({ message, count }));
+
+  return {
+    total: stats.total,
+    success: stats.success,
+    failed: stats.failed,
+    rps: elapsed > 0 ? (stats.total / elapsed) * 1000 : 0,
+    minMs: stats.minMs,
+    maxMs: stats.maxMs,
+    meanMs: stats.total > 0 ? stats.sumMs / stats.total : 0,
+    p50Ms: percentile(stats.latencies, 0.5),
+    p90Ms: percentile(stats.latencies, 0.9),
+    p99Ms: percentile(stats.latencies, 0.99),
+    durationMs: elapsed,
+    statusCounts,
+    errors,
+  };
+}

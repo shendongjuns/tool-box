@@ -17,6 +17,7 @@ export const queryKeys = {
   sessions: (key: string) => ["sessions", key] as const,
   servers: (key: string) => ["servers", key] as const,
   bootstrap: (key: string) => ["bootstrap", key] as const,
+  apiClient: (key: string) => ["api-client", key] as const,
 };
 
 export function useCurrentSourceKey(): string {

@@ -22,4 +22,12 @@ export * from "./repositories/settings.js";
 export * from "./repositories/tools.js";
 export * from "./repositories/dashboard.js";
 export * from "./repositories/servers.js";
-export type { UserRow, SessionRow, SettingRow, ToolPrefRow, ServerRow } from "./schema.js";
+export * from "./repositories/api-client.js";
+export type {
+  UserRow,
+  SessionRow,
+  SettingRow,
+  ToolPrefRow,
+  ServerRow,
+  ApiClientDocRow,
+} from "./schema.js";

@@ -508,6 +508,45 @@ fn error_body(code: &str, message: &str) -> serde_json::Value {
     serde_json::json!({ "code": code, "message": message })
 }
 
+/// 空文档，形状与 packages/contracts 的 emptyApiClientDoc() 一致。
+///
+/// 本地库在用户还没存过任何请求时没有 api_client_docs 行，
+/// 这时不能返回 404 —— 前端只想要「空的工作区」，不是错误。
+fn empty_api_client_doc() -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "collections": [],
+        "requests": [],
+        "environments": [],
+        "activeEnvironmentId": null,
+    })
+}
+
+/// 文档形状的最低校验，与服务端 zod 契约对齐。
+///
+/// 服务端用 zod 全量校验；本地这边只查最关键的三件事：版本号、
+/// 三个必须是数组的字段。否则一份被手工改坏的文档会把前端直接渲染崩，
+/// 而本地库是用户能看到、也能改到的地方。
+fn api_client_doc_valid(doc: &serde_json::Value) -> bool {
+    if doc.get("version").and_then(|value| value.as_u64()) != Some(1) {
+        return false;
+    }
+    for key in ["collections", "requests", "environments"] {
+        if !doc
+            .get(key)
+            .map(|value| value.is_array())
+            .unwrap_or(false)
+        {
+            return false;
+        }
+    }
+    // activeEnvironmentId 允许是 null 或字符串
+    matches!(
+        doc.get("activeEnvironmentId"),
+        Some(serde_json::Value::Null) | Some(serde_json::Value::String(_))
+    )
+}
+
 fn read_body(request: &mut Request) -> serde_json::Value {
     let mut buffer = String::new();
     let _ = request.as_reader().read_to_string(&mut buffer);
@@ -581,12 +620,17 @@ fn issue_session(state: &AppState, user_id: &str) -> Option<(String, i64)> {
 }
 
 /// 当前 schema 版本号，与 packages/data/src/migrations.ts 的 SCHEMA_VERSION 保持一致。
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
 
 /// 迁移 SQL。idx 必须与服务端 migrations.ts 一一对应。
 const MIGRATIONS: &[(i64, &str, &str)] = &[
     (0, "0000_init", include_str!("../migrations/0000_init.sql")),
     (1, "0001_servers", include_str!("../migrations/0001_servers.sql")),
+    (
+        2,
+        "0002_api_client",
+        include_str!("../migrations/0002_api_client.sql"),
+    ),
 ];
 
 /// 打开数据库并按版本执行迁移。
@@ -1200,6 +1244,121 @@ fn handle(state: &AppState, mut request: Request) {
             );
         }
 
+        // ---- API 客户端（接口集合文档） ----
+        (Method::Get, "/api/api-client") => {
+            if current_user(state, &request).is_none() {
+                respond_json(request, 401, &error_body("UNAUTHENTICATED", "请先登录"));
+                return;
+            }
+            let found = {
+                let conn = match state.conn.lock() {
+                    Ok(conn) => conn,
+                    Err(_) => {
+                        respond_json(
+                            request,
+                            500,
+                            &error_body("INTERNAL_ERROR", "本地数据库不可用"),
+                        );
+                        return;
+                    }
+                };
+                conn.query_row(
+                    "SELECT doc, updated_at FROM api_client_docs WHERE id = 'default'",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+                )
+                .ok()
+            };
+
+            match found {
+                Some((doc, updated_at)) => {
+                    // 库里的 JSON 可能损坏：解析失败时当作「还没有文档」，
+                    // 让前端拿到一份空文档而不是整个页面报错。
+                    let parsed = serde_json::from_str::<serde_json::Value>(&doc)
+                        .ok()
+                        .filter(api_client_doc_valid);
+                    match parsed {
+                        Some(value) => respond_json(
+                            request,
+                            200,
+                            &serde_json::json!({ "doc": value, "updatedAt": updated_at }),
+                        ),
+                        None => respond_json(
+                            request,
+                            200,
+                            &serde_json::json!({ "doc": empty_api_client_doc(), "updatedAt": null }),
+                        ),
+                    }
+                }
+                None => respond_json(
+                    request,
+                    200,
+                    &serde_json::json!({ "doc": empty_api_client_doc(), "updatedAt": null }),
+                ),
+            }
+        }
+
+        (Method::Put, "/api/api-client") => {
+            if current_user(state, &request).is_none() {
+                respond_json(request, 401, &error_body("UNAUTHENTICATED", "请先登录"));
+                return;
+            }
+            let body = read_body(&mut request);
+            let Some(doc) = body.get("doc").cloned() else {
+                respond_json(request, 400, &error_body("VALIDATION_FAILED", "缺少 doc"));
+                return;
+            };
+            if !api_client_doc_valid(&doc) {
+                respond_json(
+                    request,
+                    400,
+                    &error_body("VALIDATION_FAILED", "接口集合文档格式不正确"),
+                );
+                return;
+            }
+            let encoded = doc.to_string();
+            // 与服务端一致的上限：4MB。再大就不是接口集合了。
+            if encoded.len() > 4 * 1024 * 1024 {
+                respond_json(
+                    request,
+                    400,
+                    &error_body("DOC_TOO_LARGE", "接口集合过大，超出 4MB 上限"),
+                );
+                return;
+            }
+            let now = now_ms();
+            {
+                let conn = match state.conn.lock() {
+                    Ok(conn) => conn,
+                    Err(_) => {
+                        respond_json(
+                            request,
+                            500,
+                            &error_body("INTERNAL_ERROR", "本地数据库不可用"),
+                        );
+                        return;
+                    }
+                };
+                if let Err(err) = conn.execute(
+                    "INSERT INTO api_client_docs (id, doc, updated_at) VALUES ('default', ?1, ?2)
+                     ON CONFLICT(id) DO UPDATE SET doc = excluded.doc, updated_at = excluded.updated_at",
+                    params![encoded, now],
+                ) {
+                    respond_json(
+                        request,
+                        500,
+                        &error_body("INTERNAL_ERROR", &format!("保存失败：{err}")),
+                    );
+                    return;
+                }
+            }
+            respond_json(
+                request,
+                200,
+                &serde_json::json!({ "doc": doc, "updatedAt": now }),
+            );
+        }
+
         // ---- 服务器（远程管理） ----
         (Method::Get, "/api/servers") if path == "/api/servers" => {
             if current_user(state, &request).is_none() {
@@ -1644,7 +1803,7 @@ fn handle(state: &AppState, mut request: Request) {
                     },
                     "recentTools": [],
                     "lastActiveAt": now_ms(),
-                    "server": { "version": "2.0.0", "uptime": 0, "dataSource": "cloud" }
+                    "server": { "version": env!("CARGO_PKG_VERSION"), "uptime": 0, "dataSource": "cloud" }
                 }),
             );
         }

@@ -1,4 +1,5 @@
 import { cn } from "@/lib/utils";
+import { APP_VERSION } from "@/lib/version";
 
 /**
  * ToolBox 品牌字标。
@@ -40,7 +41,7 @@ export function BrandLogo({
       </span>
       {showVersion ? (
         <span className="rounded-full border border-border px-1.5 py-px text-[10px] font-medium tracking-normal text-muted-foreground">
-          v2.0.0
+          v{APP_VERSION}
         </span>
       ) : null}
     </span>

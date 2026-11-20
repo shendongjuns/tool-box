@@ -24,6 +24,7 @@ import { logoutCurrent, reloadsOnSwitch, switchDataSource } from "@/lib/session"
 import { useDataSource } from "@/lib/data-source";
 import { useTheme } from "@/lib/theme";
 import { cn, formatDateTime } from "@/lib/utils";
+import { APP_VERSION } from "@/lib/version";
 import { Badge } from "@/components/ui/badge";
 import { LatencyBadge } from "@/components/latency-badge";
 import { Button } from "@/components/ui/button";
@@ -601,10 +602,10 @@ function AboutTab() {
     <div className="space-y-4">
       <Card>
         <CardHeader>
-          <CardTitle>ToolBox 2.0.0</CardTitle>
+          <CardTitle>ToolBox {APP_VERSION}</CardTitle>
         </CardHeader>
         <CardContent className="space-y-2 text-sm">
-          <Row label="版本" value="2.0.0" />
+          <Row label="版本" value={APP_VERSION} />
           <Row label="前端" value="React 19 · TanStack Router · Tailwind v4" />
           <Row label="桌面端" value="Tauri 2 · Rust · WebView2" />
           <Row label="服务端" value="Fastify 5 · Drizzle ORM · SQLite" />

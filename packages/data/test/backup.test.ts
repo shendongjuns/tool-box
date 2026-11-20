@@ -464,8 +464,13 @@ describe("schema 版本机制", () => {
     raw.close();
 
     const opened = createNodeDatabase(dbPath);
-    // 应被识别为已完成的迁移，不再执行
-    expect(opened.appliedMigrations).toEqual([]);
+    /*
+     * 老库被认出「0、1 号迁移早就做过」，所以从 2 号开始补。
+     * 断言写成「0 与 1 不在列表里」而不是「列表为空」——
+     * 后者会把「新增迁移」误判成回归。
+     */
+    expect(opened.appliedMigrations).not.toContain("0000_init");
+    expect(opened.appliedMigrations).not.toContain("0001_servers");
     opened.close();
 
     const check = new Database(dbPath, { readonly: true });

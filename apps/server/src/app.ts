@@ -12,6 +12,8 @@ import { extractToken } from "./plugins/auth.js";
 import { loadConfig, type AppConfig } from "./config.js";
 import { registerOriginGuard } from "./csrf.js";
 import { registerErrorHandler, unauthorized } from "./plugins/errors.js";
+import { registerApiClientRoutes } from "./routes/api-client.js";
+import { registerApiProxyRoutes } from "./routes/api-proxy.js";
 import { registerAuthRoutes } from "./routes/auth.js";
 import { registerBackupRoutes } from "./routes/backup.js";
 import { registerDashboardRoutes } from "./routes/dashboard.js";
@@ -203,6 +205,8 @@ export async function buildApp(options: BuildAppOptions = {}): Promise<BuiltApp>
   });
 
   await registerServerRoutes(app);
+  await registerApiClientRoutes(app);
+  await registerApiProxyRoutes(app);
   await registerBackupRoutes(app);
   await registerSettingsRoutes(app);
   await registerToolsRoutes(app);

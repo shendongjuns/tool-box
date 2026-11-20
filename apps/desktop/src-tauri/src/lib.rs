@@ -1,3 +1,4 @@
+pub mod apiclient;
 pub mod backup;
 pub mod known_hosts;
 mod local_api;
@@ -347,6 +348,8 @@ pub fn run() {
             ssh::ssh_resize,
             ssh::ssh_disconnect,
             ssh::ssh_exec,
+            apiclient::api_execute,
+            apiclient::api_load_test,
             sftp::sftp_list,
             sftp::sftp_remove,
             sftp::sftp_mkdir,

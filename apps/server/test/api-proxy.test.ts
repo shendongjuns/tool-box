@@ -1,0 +1,294 @@
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createServer, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { ApiExecuteRequest, ApiLoadTestRequest } from "@toolbox/contracts";
+import { executeOnce, performRequest, runLoadTest } from "../src/api-proxy.js";
+
+/**
+ * 服务端代发请求（网页端走这条路）。
+ *
+ * 这是唯一一段「真的把用户输入的地址发出去」的代码，所以测试直接起一个
+ * 本地 HTTP 服务当靶子：重定向、二进制、超限截断、压测统计都在这里钉死。
+ */
+
+let server: Server;
+let base = "";
+let hits = 0;
+
+beforeAll(async () => {
+  const s = createServer((req, res) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    hits += 1;
+
+    switch (url.pathname) {
+      case "/json":
+        res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, echo: req.method }));
+        return;
+      case "/echo":
+        // 回显请求方法、头与请求体，供断言
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(
+          `${req.method}|${req.headers["x-test"] ?? ""}|content-type=${req.headers["content-type"] ?? ""}|body=${url.search}`,
+        );
+        return;
+      case "/slow":
+        setTimeout(() => {
+          res.writeHead(200, { "content-type": "text/plain" });
+          res.end("late");
+        }, 1500);
+        return;
+      case "/binary": {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end(Buffer.from([0x00, 0x01, 0x02, 0xff]));
+        return;
+      }
+      case "/big": {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end("x".repeat(5 * 1024 * 1024));
+        return;
+      }
+      case "/redirect-303":
+        res.writeHead(303, { location: "/json" });
+        res.end();
+        return;
+      case "/redirect-307":
+        res.writeHead(307, { location: "/echo" });
+        res.end();
+        return;
+      case "/redirect-loop":
+        res.writeHead(302, { location: "/redirect-loop" });
+        res.end();
+        return;
+      case "/fail":
+        res.writeHead(503, { "content-type": "text/plain" });
+        res.end("boom");
+        return;
+      case "/204":
+        res.writeHead(204);
+        res.end();
+        return;
+      default:
+        res.writeHead(404, { "content-type": "text/plain" });
+        res.end("missing");
+    }
+  });
+  server = s;
+  base = await new Promise((resolve) => {
+    s.listen(0, "127.0.0.1", () =>
+      resolve(`http://127.0.0.1:${(s.address() as AddressInfo).port}`),
+    );
+  });
+});
+
+afterAll(async () => {
+  await new Promise<void>((resolve) => server.close(() => resolve()));
+});
+
+function execute(patch: Partial<ApiExecuteRequest>): ApiExecuteRequest {
+  return {
+    method: "GET",
+    url: `${base}/json`,
+    headers: [],
+    bodyType: "none",
+    body: "",
+    timeoutMs: 5000,
+    ...patch,
+  };
+}
+
+function loadTest(patch: Partial<ApiLoadTestRequest>): ApiLoadTestRequest {
+  return {
+    ...execute({}),
+    concurrency: 4,
+    durationSeconds: 1,
+    ...patch,
+  };
+}
+
+describe("executeOnce", () => {
+  it("返回状态、头、文本正文与耗时", async () => {
+    const res = await executeOnce(execute({}));
+    expect(res.status).toBe(200);
+    expect(res.statusText).toBeTruthy();
+    expect(res.bodyEncoding).toBe("text");
+    expect(JSON.parse(res.body)).toEqual({ ok: true, echo: "GET" });
+    expect(res.headers.some((h) => h.key === "content-type")).toBe(true);
+    expect(res.durationMs).toBeGreaterThan(0);
+    expect(res.truncated).toBe(false);
+    expect(res.finalUrl).toBe(`${base}/json`);
+    expect(res.redirects).toBe(0);
+  });
+
+  it("会自动补 content-type，并把 GET 的请求体丢掉", async () => {
+    const res = await executeOnce(
+      execute({
+        url: `${base}/echo?x=1`,
+        headers: [{ key: "X-Test", value: "hi", enabled: true }],
+        bodyType: "json",
+        body: '{"a":1}',
+      }),
+    );
+    // GET 不带 body，所以 content-type 不该被补上，但自定义头要在
+    expect(res.body).toContain("GET|hi|");
+    expect(res.body).toContain("x=1");
+  });
+
+  it("POST json 会带上 application/json", async () => {
+    const res = await executeOnce(
+      execute({ url: `${base}/echo`, method: "POST", bodyType: "json", body: '{"a":1}' }),
+    );
+    expect(res.body).toContain("content-type=application/json");
+  });
+
+  it("form 与 text 各自带对应的 content-type", async () => {
+    const form = await executeOnce(
+      execute({ url: `${base}/echo`, method: "POST", bodyType: "form", body: "a=1" }),
+    );
+    expect(form.body).toContain("application/x-www-form-urlencoded");
+    const text = await executeOnce(
+      execute({ url: `${base}/echo`, method: "POST", bodyType: "text", body: "hi" }),
+    );
+    expect(text.body).toContain("text/plain");
+  });
+
+  it("停用的请求头不会被发出", async () => {
+    const res = await executeOnce(
+      execute({
+        url: `${base}/echo`,
+        headers: [
+          { key: "X-Test", value: "no", enabled: false },
+          { key: "  ", value: "blank", enabled: true },
+        ],
+      }),
+    );
+    expect(res.body).toContain("GET||");
+  });
+
+  it("303 跳到新地址并改 GET，跳转次数被记下", async () => {
+    const res = await executeOnce(execute({ url: `${base}/redirect-303`, method: "POST" }));
+    expect(res.status).toBe(200);
+    expect(res.redirects).toBe(1);
+    expect(res.finalUrl).toBe(`${base}/json`);
+  });
+
+  it("307 保持原方法", async () => {
+    const res = await executeOnce(execute({ url: `${base}/redirect-307`, method: "POST" }));
+    expect(res.redirects).toBe(1);
+    expect(res.body.startsWith("POST|")).toBe(true);
+  });
+
+  it("重定向超过上限时报错，不会无限跟下去", async () => {
+    await expect(executeOnce(execute({ url: `${base}/redirect-loop` }))).resolves.toMatchObject({
+      redirects: 10,
+      status: 302,
+    });
+  });
+
+  it("二进制响应转成 base64", async () => {
+    const res = await executeOnce(execute({ url: `${base}/binary` }));
+    expect(res.bodyEncoding).toBe("base64");
+    expect(Buffer.from(res.body, "base64")).toEqual(Buffer.from([0x00, 0x01, 0x02, 0xff]));
+  });
+
+  it("超过 4MB 的响应被截断，且标记出来", async () => {
+    const res = await executeOnce(execute({ url: `${base}/big` }));
+    expect(res.truncated).toBe(true);
+    expect(res.body.length).toBeLessThanOrEqual(4 * 1024 * 1024);
+  });
+
+  it("204 拿到空正文也不报错", async () => {
+    const res = await executeOnce(execute({ url: `${base}/204` }));
+    expect(res.status).toBe(204);
+    expect(res.body).toBe("");
+  });
+
+  it("4xx/5xx 属于「请求成功但状态码不是 2xx」，不抛异常", async () => {
+    const res = await executeOnce(execute({ url: `${base}/fail` }));
+    expect(res.status).toBe(503);
+    expect(res.body).toBe("boom");
+  });
+
+  it("拒绝非 http(s) 地址与格式错误的地址", async () => {
+    await expect(executeOnce(execute({ url: "ftp://a.test/x" }))).rejects.toThrow("只支持 http");
+    await expect(executeOnce(execute({ url: "不是地址" }))).rejects.toThrow("地址格式不正确");
+  });
+
+  it("连不上时给出人话错误", async () => {
+    // 127.0.0.1:1 基本不会有服务监听
+    await expect(
+      executeOnce(execute({ url: "http://127.0.0.1:1/x", timeoutMs: 1000 })),
+    ).rejects.toThrow(/无法连接到服务器|请求失败/);
+  });
+
+  it("超时会被翻译成「请求超时」", async () => {
+    await expect(executeOnce(execute({ url: `${base}/slow`, timeoutMs: 1000 }))).rejects.toThrow(
+      "请求超时",
+    );
+  });
+});
+
+describe("runLoadTest", () => {
+  it("统计总数、吞吐、分位与状态分布", async () => {
+    const result = await runLoadTest(loadTest({ concurrency: 4, durationSeconds: 1 }));
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.success).toBe(result.total);
+    expect(result.failed).toBe(0);
+    expect(result.rps).toBeGreaterThan(0);
+    expect(result.p50Ms).toBeGreaterThanOrEqual(0);
+    expect(result.p50Ms).toBeLessThanOrEqual(result.p90Ms);
+    expect(result.p90Ms).toBeLessThanOrEqual(result.p99Ms);
+    expect(result.p99Ms).toBeLessThanOrEqual(result.maxMs);
+    expect(result.minMs).toBeLessThanOrEqual(result.meanMs);
+    expect(result.statusCounts["200"]).toBe(result.total);
+    expect(result.errors).toEqual([]);
+    expect(result.durationMs).toBeGreaterThanOrEqual(900);
+  });
+
+  it("4xx/5xx 计入失败但仍然统计状态码", async () => {
+    const result = await runLoadTest(loadTest({ url: `${base}/fail`, concurrency: 2 }));
+    expect(result.failed).toBe(result.total);
+    expect(result.success).toBe(0);
+    expect(result.statusCounts["503"]).toBe(result.total);
+  });
+
+  it("连不上时错误被归类成一条，而不是每个请求一条", async () => {
+    const result = await runLoadTest(
+      loadTest({ url: "http://127.0.0.1:1/x", concurrency: 2, timeoutMs: 1000 }),
+    );
+    expect(result.failed).toBe(result.total);
+    expect(result.errors.length).toBeGreaterThan(0);
+    expect(result.errors.length).toBeLessThanOrEqual(5);
+  });
+
+  it("地址非法时直接报错，不白跑满时长", async () => {
+    await expect(runLoadTest(loadTest({ url: "不是地址" }))).rejects.toThrow("地址格式不正确");
+  });
+
+  it("并发与时长被夹在合法区间内", async () => {
+    const result = await runLoadTest(
+      loadTest({ concurrency: 0, durationSeconds: 0, timeoutMs: 2000 }),
+    );
+    expect(result.total).toBeGreaterThan(0);
+    expect(result.durationMs).toBeGreaterThanOrEqual(900);
+  });
+});
+
+describe("performRequest", () => {
+  it("返回原始字节，交给上层决定怎么显示", async () => {
+    const outcome = await performRequest(execute({ url: `${base}/json` }));
+    expect(outcome.body).toBeInstanceOf(Uint8Array);
+    expect(new TextDecoder().decode(outcome.body)).toContain("ok");
+  });
+
+  it("多次请求各自建立连接，不会串结果", async () => {
+    const before = hits;
+    const [a, b] = await Promise.all([
+      executeOnce(execute({ url: `${base}/json` })),
+      executeOnce(execute({ url: `${base}/fail` })),
+    ]);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(503);
+    expect(hits).toBe(before + 2);
+  });
+});

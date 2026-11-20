@@ -87,6 +87,15 @@ export const toolCatalog: readonly ToolCatalogEntry[] = [
     icon: "Fingerprint",
     defaultSortOrder: 60,
   },
+  {
+    id: "api-client",
+    name: "API 客户端",
+    description: "组织接口集合，逐个调试，也能压一压看它扛不扛得住。",
+    group: "encode",
+    category: "default",
+    icon: "Send",
+    defaultSortOrder: 70,
+  },
 ];
 
 export function findTool(id: string): ToolCatalogEntry | undefined {

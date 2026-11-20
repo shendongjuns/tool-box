@@ -78,8 +78,23 @@ export const servers = sqliteTable("servers", {
   lastConnectedAt: integer("last_connected_at"),
 });
 
+/**
+ * API 客户端工作区文档。
+ *
+ * 只有一行（id = "default"）：集合、请求、环境整份存成一段 JSON。
+ * 单用户单机、请求数量在几百的量级，整体存取的原子性
+ * 比拆表查询更值钱 —— 详见 packages/contracts/src/api-client.ts 的说明。
+ */
+export const apiClientDocs = sqliteTable("api_client_docs", {
+  id: text("id").primaryKey(),
+  /** ApiClientDoc 的 JSON 序列化 */
+  doc: text("doc").notNull(),
+  updatedAt: integer("updated_at").notNull(),
+});
+
 export type UserRow = typeof users.$inferSelect;
 export type ServerRow = typeof servers.$inferSelect;
 export type SessionRow = typeof sessions.$inferSelect;
 export type SettingRow = typeof settings.$inferSelect;
 export type ToolPrefRow = typeof toolPrefs.$inferSelect;
+export type ApiClientDocRow = typeof apiClientDocs.$inferSelect;

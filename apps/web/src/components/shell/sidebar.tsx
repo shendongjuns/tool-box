@@ -12,6 +12,7 @@ import {
   Link2,
   PanelLeftClose,
   PanelLeftOpen,
+  Send,
   Server,
   Settings,
 } from "lucide-react";
@@ -20,6 +21,7 @@ import type { ToolGroup } from "@toolbox/contracts";
 import { cn } from "@/lib/utils";
 import { SourceBadge } from "./source-badge";
 import { BrandLogo } from "@/components/brand-logo";
+import { APP_VERSION } from "@/lib/version";
 import { UserAvatar } from "@/components/user-avatar";
 import { useDataSource } from "@/lib/data-source";
 import { useAuth } from "@/lib/auth-session";
@@ -32,6 +34,7 @@ const icons: Record<string, React.ComponentType<{ className?: string }>> = {
   Hash,
   Fingerprint,
   Server,
+  Send,
 };
 
 /** 按「分组 → 工具」两层整理目录（不再有分类层级）。 */
@@ -118,7 +121,7 @@ export function Sidebar({
           <div className="flex min-w-0 items-center gap-2">
             <BrandLogo size="md" />
             <span className="rounded-full border border-border/70 px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-              2.0.0
+              {APP_VERSION}
             </span>
           </div>
         )}

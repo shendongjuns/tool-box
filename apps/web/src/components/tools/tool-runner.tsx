@@ -10,10 +10,10 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 
 /*
- * 服务器工具单独懒加载。
+ * 重工具单独懒加载。
  *
- * 它带着 xterm（终端）与 visx（图表）两个重依赖，合计约 300KB。
- * 这两个库只有真正打开 SSH 终端/监控时才用得上，
+ * 服务器带着 xterm（终端）与 visx（图表）两个重依赖，合计约 300KB；
+ * API 客户端带着 CodeMirror。这些库只有真正打开对应页面才用得上，
  * 静态打包进来会让首屏多下载一大截。
  *
  * 其余六个编码工具都很轻（各自几 KB），保持静态导入 ——
@@ -21,6 +21,16 @@ import { Skeleton } from "@/components/ui/skeleton";
  */
 const RemotePage = React.lazy(() =>
   import("@/features/remote/remote-page").then((module) => ({ default: module.RemotePage })),
+);
+
+/*
+ * API 客户端同样懒加载：它带 CodeMirror（请求体 / 响应体高亮），
+ * 静态引入会让首屏多背三百多 KB。
+ */
+const ApiClientPage = React.lazy(() =>
+  import("@/features/api-client/api-client-page").then((module) => ({
+    default: module.ApiClientPage,
+  })),
 );
 
 const registry: Record<string, ComponentType> = {
@@ -31,13 +41,14 @@ const registry: Record<string, ComponentType> = {
   hash: HashTool,
   uuid: UuidTool,
   servers: RemotePage,
+  "api-client": ApiClientPage,
 };
 
 /** 需要 Suspense 包裹的懒加载工具。 */
-const LAZY = new Set(["servers"]);
+const LAZY = new Set(["servers", "api-client"]);
 
 /** 需要整页宽度、不能包在卡片里的工具。 */
-const FULL_BLEED = new Set(["servers"]);
+const FULL_BLEED = new Set(["servers", "api-client"]);
 
 export function ToolRunner({ toolId }: { toolId: string }) {
   const Component = registry[toolId];
