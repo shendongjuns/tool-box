@@ -158,6 +158,13 @@ export const apiLoadTestRequestSchema = apiExecuteRequestSchema.extend({
   durationSeconds: z.number().int().min(1).max(60),
   /** 单个请求超时，压测时通常比调试时短 */
   timeoutMs: z.number().int().min(1000).max(120_000),
+  /**
+   * 这一轮压测的标识。
+   *
+   * 桌面端由前端生成后随请求传下去，Rust 把它原样带回每一条进度事件 ——
+   * 事件通道是全局的，靠它区分「谁的进度」，也顺便挡住上一轮迟到的尾巴。
+   */
+  runId: z.string().max(64).optional(),
 });
 export type ApiLoadTestRequest = z.infer<typeof apiLoadTestRequestSchema>;
 
@@ -182,3 +189,45 @@ export const apiLoadTestResultSchema = z.object({
   errors: z.array(z.object({ message: z.string(), count: z.number().int() })),
 });
 export type ApiLoadTestResult = z.infer<typeof apiLoadTestResultSchema>;
+
+/**
+ * 压测进度。
+ *
+ * 一轮压测短则几秒、长则一分钟。只有一个转圈图标的话，用户分不清
+ * 「还在打」和「已经卡死」—— 进度条至少要说清楚时间过去了多少、现在的成绩长什么样。
+ */
+export const apiLoadTestProgressSchema = z.object({
+  runId: z.string().max(64),
+  /** 已经跑了多久 */
+  elapsedMs: z.number(),
+  /** 这一轮总共要跑多久 */
+  totalMs: z.number(),
+  total: z.number().int(),
+  success: z.number().int(),
+  failed: z.number().int(),
+  /** 到目前为止的平均吞吐 */
+  rps: z.number(),
+});
+export type ApiLoadTestProgress = z.infer<typeof apiLoadTestProgressSchema>;
+
+/**
+ * 网页端的压测是「后台开跑 + 轮询取进度」。
+ *
+ * 桌面端走 Tauri 事件，不必轮询；网页端没有推送通道，
+ * 而一个挂住六十秒的 HTTP 请求既不好看也不好取消 —— 索性拆成两个短请求。
+ */
+export const apiLoadTestJobSchema = z.object({
+  runId: z.string().max(64),
+  state: z.enum(["running", "done", "failed"]),
+  /** 只在 running 时有值 */
+  progress: apiLoadTestProgressSchema.nullable(),
+  result: apiLoadTestResultSchema.nullable(),
+  /** 只在 failed 时有值 */
+  message: z.string().nullable(),
+});
+export type ApiLoadTestJob = z.infer<typeof apiLoadTestJobSchema>;
+
+export const apiLoadTestStartResponseSchema = z.object({
+  runId: z.string().max(64),
+});
+export type ApiLoadTestStartResponse = z.infer<typeof apiLoadTestStartResponseSchema>;

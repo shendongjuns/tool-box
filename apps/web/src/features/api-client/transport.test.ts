@@ -28,6 +28,14 @@ function fakeApi() {
   return {
     executeApiRequest: vi.fn(async () => ({ status: 200 })),
     runApiLoadTest: vi.fn(async () => ({ total: 1 })),
+    startApiLoadTest: vi.fn(async () => ({ runId: "run-test" })),
+    getApiLoadTestJob: vi.fn(async () => ({
+      runId: "run-test",
+      state: "done",
+      progress: null,
+      result: { total: 1 },
+      message: null,
+    })),
   } as unknown as Api;
 }
 
@@ -81,16 +89,78 @@ describe("loadTest", () => {
 
     const result = await loadTest(api, loadInput);
 
-    expect(invoke).toHaveBeenCalledWith("api_load_test", { input: loadInput });
-    expect(api.runApiLoadTest).not.toHaveBeenCalled();
+    expect(invoke).toHaveBeenCalledWith("api_load_test", {
+      input: expect.objectContaining({ concurrency: 10, durationSeconds: 5 }),
+    });
+    expect(api.startApiLoadTest).not.toHaveBeenCalled();
     expect(result).toMatchObject({ total: 42 });
   });
 
-  it("网页端退回服务端压测接口", async () => {
+  it("桌面端给每次压测带一个 runId，好让进度事件认领自己那份", async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    setTauriInvoke(((command: string, args?: Record<string, unknown>) => {
+      calls.push(args ?? {});
+      void command;
+      return Promise.resolve({ total: 1 });
+    }) as unknown as TauriInvoke);
+
+    await loadTest(fakeApi(), loadInput);
+
+    const payload = calls[0]?.input as { runId?: string } | undefined;
+    expect(typeof payload?.runId).toBe("string");
+    expect((payload?.runId ?? "").length).toBeGreaterThan(0);
+  });
+
+  it("网页端开跑之后轮询，直到后端说完成", async () => {
     const api = fakeApi();
+    const job = api.getApiLoadTestJob as unknown as ReturnType<typeof vi.fn>;
+    job.mockResolvedValueOnce({
+      runId: "run-test",
+      state: "running",
+      progress: {
+        runId: "run-test",
+        elapsedMs: 500,
+        totalMs: 5000,
+        total: 12,
+        success: 12,
+        failed: 0,
+        rps: 24,
+      },
+      result: null,
+      message: null,
+    });
+    job.mockResolvedValueOnce({
+      runId: "run-test",
+      state: "done",
+      progress: null,
+      result: { total: 100 },
+      message: null,
+    });
+    const onProgress = vi.fn();
 
-    await loadTest(api, loadInput);
+    const result = await loadTest(api, loadInput, onProgress);
 
-    expect(api.runApiLoadTest).toHaveBeenCalledWith(loadInput);
+    expect(api.startApiLoadTest).toHaveBeenCalledWith(
+      expect.objectContaining({ concurrency: 10, durationSeconds: 5 }),
+    );
+    // 一次 running（吐进度）+ 一次 done（收结果）
+    expect(job).toHaveBeenCalledTimes(2);
+    expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({ total: 12 }));
+    expect(result).toMatchObject({ total: 100 });
+    expect(api.runApiLoadTest).not.toHaveBeenCalled();
+  });
+
+  it("网页端压测失败时把后端的话原样抛出来", async () => {
+    const api = fakeApi();
+    const job = api.getApiLoadTestJob as unknown as ReturnType<typeof vi.fn>;
+    job.mockResolvedValueOnce({
+      runId: "run-test",
+      state: "failed",
+      progress: null,
+      result: null,
+      message: "地址格式不正确",
+    });
+
+    await expect(loadTest(api, loadInput)).rejects.toThrow("地址格式不正确");
   });
 });

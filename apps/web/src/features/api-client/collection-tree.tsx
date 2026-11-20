@@ -98,14 +98,23 @@ export function CollectionTree({
         </button>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-1">
+      <div
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-1"
+        /* 空白处右键也能新建：去掉底部按钮之后，这里是唯一的常驻入口 */
+        onContextMenu={(event) =>
+          openMenu(event, [
+            { label: "新建集合", icon: Folder, onSelect: onCreateCollection },
+            { label: "新建请求", icon: Plus, onSelect: () => onCreateRequest(null) },
+          ])
+        }
+      >
         {groups.length === 0 && (
           <p className="px-2 py-6 text-center text-xs leading-relaxed text-muted-foreground">
             还没有请求。
             <br />
-            点右上角的 + 建一个集合，
+            在空白处右键就能新建，
             <br />
-            或者直接点下方按钮开始调试。
+            或者点右上角的 + 先建个集合。
           </p>
         )}
 
@@ -159,7 +168,7 @@ export function CollectionTree({
                         ],
                   )
                 }
-                className="group flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
+                className="flex cursor-pointer select-none items-center gap-1.5 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent/60 hover:text-foreground"
               >
                 <ChevronRight
                   className={cn("h-3 w-3 shrink-0 transition-transform", expanded && "rotate-90")}
@@ -177,17 +186,6 @@ export function CollectionTree({
                 ) : (
                   <span className="truncate">{group.name}</span>
                 )}
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCreateRequest(group.id);
-                  }}
-                  className="ml-auto rounded p-0.5 opacity-0 transition-opacity hover:bg-accent group-hover:opacity-100"
-                  aria-label={"在 " + group.name + " 下新建请求"}
-                >
-                  <Plus className="h-3 w-3" />
-                </button>
               </div>
 
               {expanded &&
@@ -254,17 +252,6 @@ export function CollectionTree({
             </div>
           );
         })}
-      </div>
-
-      <div className="border-t border-border p-1.5">
-        <button
-          type="button"
-          onClick={() => onCreateRequest(null)}
-          className="flex w-full items-center justify-center gap-1 rounded-md px-2 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-        >
-          <Plus className="h-3.5 w-3.5" />
-          新建请求
-        </button>
       </div>
 
       {menu && (

@@ -1,5 +1,5 @@
 import { Gauge, Loader2, Play } from "lucide-react";
-import type { ApiLoadTestResult } from "@toolbox/contracts";
+import type { ApiLoadTestProgress, ApiLoadTestResult } from "@toolbox/contracts";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +26,7 @@ export interface LoadTestParams {
 
 export function LoadTestPanel({
   running,
+  progress,
   result,
   error,
   params,
@@ -33,6 +34,8 @@ export function LoadTestPanel({
   onStart,
 }: {
   running: boolean;
+  /** 运行中的实时进度；刚点下按钮、后端还没吐第一条时为 null */
+  progress: ApiLoadTestProgress | null;
   result: ApiLoadTestResult | null;
   error: string | null;
   params: LoadTestParams;
@@ -118,12 +121,7 @@ export function LoadTestPanel({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {running && (
-          <div className="flex items-center gap-2 py-8 text-sm text-muted-foreground">
-            <Loader2 className="h-4 w-4 animate-spin" />
-            正在按 {params.concurrency} 并发跑 {params.durationSeconds} 秒…
-          </div>
-        )}
+        {running && <LoadTestLiveView progress={progress} params={params} />}
 
         {!running && error && (
           <div className="rounded-lg border border-destructive/40 bg-destructive/8 p-3 text-sm text-destructive">
@@ -145,6 +143,71 @@ export function LoadTestPanel({
 
         {!running && result && <LoadTestResultView result={result} />}
       </div>
+    </div>
+  );
+}
+
+/**
+ * 运行中的实时视图。
+ *
+ * 压测最难受的体验是「点下去之后什么都没有」—— 六十秒里你不知道它是在跑、
+ * 是卡住了、还是已经悄悄死了。所以哪怕第一条进度还没回来，也先把已知的参数
+ * 和一条空进度条摆出来，让界面立刻承认「我收到指令了」。
+ *
+ * 数字每 250ms 刷一次，别做动画 —— 数据本来就在跳，再加补间只是噪音。
+ */
+function LoadTestLiveView({
+  progress,
+  params,
+}: {
+  progress: ApiLoadTestProgress | null;
+  params: LoadTestParams;
+}) {
+  const totalMs = progress?.totalMs || params.durationSeconds * 1000;
+  const elapsedMs = progress?.elapsedMs ?? 0;
+  const ratio = Math.max(0, Math.min(1, elapsedMs / (totalMs || 1)));
+  const failed = progress?.failed ?? 0;
+  const elapsedSeconds = elapsedMs / 1000;
+  const remainSeconds = Math.max(0, (totalMs - elapsedMs) / 1000);
+
+  return (
+    <div className="space-y-4">
+      <section>
+        <div className="mb-1.5 flex items-baseline justify-between text-xs">
+          <span className="flex items-center gap-1.5 text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            正在按 {params.concurrency} 并发跑 {params.durationSeconds} 秒
+          </span>
+          <span className="font-mono tabular-nums text-muted-foreground">
+            {elapsedSeconds.toFixed(1)}s / {(totalMs / 1000).toFixed(0)}s
+          </span>
+        </div>
+        <div
+          className="h-1.5 overflow-hidden rounded-full bg-muted"
+          role="progressbar"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={Math.round(ratio * 100)}
+          aria-label="压测进度"
+        >
+          <div
+            className="h-full rounded-full bg-[var(--primary)] transition-[width] duration-200"
+            style={{ width: String(ratio * 100) + "%" }}
+          />
+        </div>
+        <p className="mt-1 text-[11px] text-muted-foreground">
+          还剩约 {remainSeconds.toFixed(0)} 秒。中途停下要断掉正在飞的请求，这一版先让它跑完。
+        </p>
+      </section>
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <Metric label="已发请求" value={String(progress?.total ?? 0)} />
+        <Metric label="成功" value={String(progress?.success ?? 0)} tone="ok" />
+        <Metric label="失败" value={String(failed)} tone={failed > 0 ? "warn" : undefined} />
+        <Metric label="实时吞吐" value={(progress?.rps ?? 0).toFixed(1)} unit="req/s" />
+      </div>
+
+      {!progress && <p className="text-xs text-muted-foreground">正在起跑，第一批数字马上到…</p>}
     </div>
   );
 }

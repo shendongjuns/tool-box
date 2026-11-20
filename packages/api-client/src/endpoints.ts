@@ -21,8 +21,10 @@ import type {
   ApiClientDocResponse,
   PutApiClientDocRequest,
   ApiExecuteRequest,
+  ApiLoadTestJob,
   ApiLoadTestRequest,
   ApiLoadTestResult,
+  ApiLoadTestStartResponse,
   ApiResponse,
 } from "@toolbox/contracts";
 import type { ApiTransport } from "./types.js";
@@ -190,6 +192,19 @@ export function createApi(transport: ApiTransport, options: CreateApiOptions = {
     /** 压测（网页端用）。桌面端同样走 Rust。 */
     runApiLoadTest: (body: ApiLoadTestRequest) =>
       send<ApiLoadTestResult>("/api/api-client/load-test", "POST", body),
+
+    /**
+     * 开一轮压测，立刻拿到任务号。
+     *
+     * 网页端用它代替 runApiLoadTest：挂着一个六十秒的请求既看不到进度，
+     * 想中途停也没辙。开跑之后用 getApiLoadTestJob 轮询。
+     */
+    startApiLoadTest: (body: ApiLoadTestRequest) =>
+      send<ApiLoadTestStartResponse>("/api/api-client/load-test/start", "POST", body),
+
+    /** 取一轮压测的进度与结果 */
+    getApiLoadTestJob: (runId: string) =>
+      get<ApiLoadTestJob>(`/api/api-client/load-test/${encodeURIComponent(runId)}`),
 
     /** 供 transport 注入的客户端标识头 */
     clientHeaders: clientHeader,

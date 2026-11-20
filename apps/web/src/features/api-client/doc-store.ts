@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useApi } from "@/lib/api-context";
 import { useAuth } from "@/lib/auth-session";
 import { queryKeys, useCurrentSourceKey } from "@/lib/hooks";
+import { DocBuffer, type SaveState } from "./doc-buffer";
 
 /*
  * API 客户端文档的本地草稿 + 自动保存。
@@ -14,17 +15,21 @@ import { queryKeys, useCurrentSourceKey } from "@/lib/hooks";
  * 每敲一个字保存一次会把网络和服务端都压垮，
  * 也会让「保存中」的提示疯狂闪烁。
  *
- * 退出时（面板卸载）会把还没发出去的改动补发一次，
- * 避免「刚打完字就关标签」丢掉最后一次编辑。
+ * 真正的状态机在 doc-buffer.ts 里（那里有会吃掉整个工作区的坑，
+ * 以及钉住它的单元测试）。这一层只负责把它接到 React 和 react-query 上。
  */
 
 const SAVE_DEBOUNCE_MS = 600;
 
-export type SaveState = "idle" | "saving" | "saved";
-
 export interface ApiClientDocController {
   doc: ApiClientDoc;
   loading: boolean;
+  /** 服务端文档是否已经铺进本地草稿。为 false 时任何写回都不可靠。 */
+  ready: boolean;
+  /** 读取服务端文档失败的原因；非空时页面不该进入编辑态。 */
+  loadError: string | null;
+  /** 重新拉一次服务端文档（失败后重试用）。 */
+  reload: () => void;
   saveState: SaveState;
   /** 以「当前最新文档」为基础做一次修改，并安排保存。 */
   commit: (updater: (current: ApiClientDoc) => ApiClientDoc) => void;
@@ -42,7 +47,26 @@ export function useApiClientDoc(): ApiClientDocController {
   });
 
   const [doc, setDoc] = React.useState<ApiClientDoc>(() => emptyApiClientDoc());
+  const [ready, setReady] = React.useState(false);
   const [saveState, setSaveState] = React.useState<SaveState>("idle");
+
+  const [buffer] = React.useState(
+    () =>
+      new DocBuffer({
+        debounceMs: SAVE_DEBOUNCE_MS,
+        onChange: setDoc,
+        onReady: () => setReady(true),
+        onSaveState: setSaveState,
+        onSaveError: (message) => toast.error(message),
+        setTimer: (handler, ms) => window.setTimeout(handler, ms),
+        clearTimer: (id) => window.clearTimeout(id),
+      }),
+  );
+
+  // api 实例随数据源/会话变化，写入动作跟着换，不能在建缓冲时抓死
+  React.useEffect(() => {
+    buffer.setSaveHandler((target) => api.putApiClientDoc({ doc: target }).then(() => undefined));
+  }, [api, buffer]);
 
   /*
    * 只在第一次拿到服务端文档时铺进本地草稿。
@@ -52,68 +76,28 @@ export function useApiClientDoc(): ApiClientDocController {
    * 切换数据源时整个应用会退回登录页、组件卸载，
    * 所以这里不需要额外的「换源重置」逻辑。
    */
-  const hydrated = React.useRef(false);
   React.useEffect(() => {
-    if (hydrated.current || !query.data) return;
-    hydrated.current = true;
-    setDoc(query.data.doc);
-  }, [query.data]);
+    if (!query.data) return;
+    buffer.hydrate(query.data.doc);
+  }, [buffer, query.data]);
 
-  const apiRef = React.useRef(api);
-  const docRef = React.useRef(doc);
-  const pending = React.useRef<ApiClientDoc | null>(null);
-  const timer = React.useRef<number | null>(null);
-  const alive = React.useRef(true);
-
-  React.useEffect(() => {
-    apiRef.current = api;
-    docRef.current = doc;
-  }, [api, doc]);
-
-  React.useEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-    };
-  }, []);
-
-  const flush = React.useCallback(() => {
-    if (timer.current !== null) {
-      window.clearTimeout(timer.current);
-      timer.current = null;
-    }
-    const target = pending.current;
-    pending.current = null;
-    if (!target) return;
-
-    apiRef.current
-      .putApiClientDoc({ doc: target })
-      .then(() => {
-        if (alive.current) setSaveState("saved");
-      })
-      .catch((error: unknown) => {
-        if (!alive.current) return;
-        setSaveState("idle");
-        toast.error(error instanceof Error ? error.message : "保存失败");
-      });
-  }, []);
+  // 卸载时停掉定时器，并把还没发出去的改动补发一次。
+  React.useEffect(() => () => buffer.dispose(), [buffer]);
 
   const commit = React.useCallback(
-    (updater: (current: ApiClientDoc) => ApiClientDoc) => {
-      const next = updater(docRef.current);
-      docRef.current = next;
-      setDoc(next);
-      pending.current = next;
-      setSaveState("saving");
-      if (timer.current !== null) window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(flush, SAVE_DEBOUNCE_MS);
-    },
-    [flush],
+    (updater: (current: ApiClientDoc) => ApiClientDoc) => buffer.commit(updater),
+    [buffer],
   );
 
-  // 卸载时补发未保存的改动。注意这个 effect 要放在 alive 的清理之后声明，
-  // React 按声明顺序执行清理函数，先把 alive 置 false，再补发。
-  React.useEffect(() => () => flush(), [flush]);
+  const loadError = query.isError
+    ? query.error instanceof Error
+      ? query.error.message
+      : "读取工作区失败"
+    : null;
 
-  return { doc, loading: query.isLoading, saveState, commit };
+  const reload = React.useCallback(() => {
+    void query.refetch();
+  }, [query]);
+
+  return { doc, loading: query.isLoading, ready, loadError, reload, saveState, commit };
 }

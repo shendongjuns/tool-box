@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::{Deserialize, Serialize};
+use tauri::Emitter;
 
 /*
  * API 客户端：单次请求 + 压测。
@@ -33,6 +35,12 @@ const MAX_LATENCY_SAMPLES: usize = 100_000;
 
 /// 压测时最多记录的「不同错误信息」条数，防止错误信息本身把内存吃满。
 const MAX_ERROR_KINDS: usize = 20;
+
+/// 压测进度事件的最小间隔。
+///
+/// 250ms 是权衡：再密就是屏幕刷新率级别的噪声（React 每帧都要重渲染），
+/// 再疏则进度条一顿一顿像卡住了。一秒四条，看起来是连续流动的。
+const PROGRESS_INTERVAL_MS: u64 = 250;
 
 fn default_true() -> bool {
     true
@@ -88,6 +96,12 @@ pub struct LoadTestInput {
     pub request: ExecuteInput,
     pub concurrency: u32,
     pub duration_seconds: u32,
+    /// 这一轮的标识，原样带进每条进度事件。
+    ///
+    /// 事件通道是全局的：上一轮压测如果刚结束、事件还在路上，
+    /// 没有 runId 就没法判断这条进度是不是自己那一轮的。
+    #[serde(default)]
+    pub run_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -436,8 +450,15 @@ fn percentile(sorted: &[f64], ratio: f64) -> f64 {
 }
 
 /// 固定并发 + 固定时长的压测。
+///
+/// 跑到一半要报进度：一轮压测最长一分钟，只给一个转圈图标，
+/// 用户分不清「还在打」和「已经卡死」。进度走 Tauri 事件（`api-load-progress`），
+/// 每 250ms 一条，带 `runId` 供前端认领。
 #[tauri::command]
-pub async fn api_load_test(input: LoadTestInput) -> Result<serde_json::Value, String> {
+pub async fn api_load_test(
+    app: tauri::AppHandle,
+    input: LoadTestInput,
+) -> Result<serde_json::Value, String> {
     // 先做一次地址与方法校验：参数错了立刻报，别让 200 个 worker 各自报一遍
     let parsed = reqwest::Url::parse(input.request.url.trim())
         .map_err(|_| "地址格式不正确".to_string())?;
@@ -448,11 +469,58 @@ pub async fn api_load_test(input: LoadTestInput) -> Result<serde_json::Value, St
 
     let concurrency = input.concurrency.clamp(1, 200);
     let duration = Duration::from_secs(input.duration_seconds.clamp(1, 60) as u64);
+    let run_id = input.run_id.clone();
+    let total_ms = duration.as_secs_f64() * 1000.0;
 
     let stats = Arc::new(Mutex::new(Stats::default()));
     let input = Arc::new(input.request);
     let start = Instant::now();
     let deadline = start + duration;
+
+    /*
+     * 进度播报。
+     *
+     * 单独起一个任务定期读统计快照，而不是让每个 worker 各自 emit ——
+     * 并发 200 时后者一秒能推几万条事件，前端光是重渲染就卡死了。
+     * finished 标志让它在压测结束前停下，而不是干等到下一个 tick。
+     */
+    let finished = Arc::new(AtomicBool::new(false));
+    let ticker = {
+        let app = app.clone();
+        let stats = Arc::clone(&stats);
+        let finished = Arc::clone(&finished);
+        let run_id = run_id.clone();
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_millis(PROGRESS_INTERVAL_MS));
+            // 第一次 tick 立刻返回，跳过它：刚起跑时数字全是 0，推出去只是噪声
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                if finished.load(Ordering::Relaxed) {
+                    break;
+                }
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                let (total, success, failed) = match stats.lock() {
+                    Ok(guard) => (guard.total, guard.success, guard.failed),
+                    // 锁中毒说明有 worker panic 了，安静退出，别把错误再放大一遍
+                    Err(_) => break,
+                };
+                let seconds = elapsed_ms / 1000.0;
+                let _ = app.emit(
+                    "api-load-progress",
+                    serde_json::json!({
+                        "runId": run_id,
+                        "elapsedMs": elapsed_ms.min(total_ms),
+                        "totalMs": total_ms,
+                        "total": total,
+                        "success": success,
+                        "failed": failed,
+                        "rps": if seconds > 0.0 { total as f64 / seconds } else { 0.0 },
+                    }),
+                );
+            }
+        })
+    };
 
     let mut workers = Vec::new();
     for _ in 0..concurrency {
@@ -482,6 +550,25 @@ pub async fn api_load_test(input: LoadTestInput) -> Result<serde_json::Value, St
 
     for worker in workers {
         let _ = worker.await;
+    }
+
+    // 停下来，并补一条「满格」的收尾进度：否则进度条永远差最后一格
+    finished.store(true, Ordering::Relaxed);
+    ticker.abort();
+    if let Ok(guard) = stats.lock() {
+        let seconds = start.elapsed().as_secs_f64();
+        let _ = app.emit(
+            "api-load-progress",
+            serde_json::json!({
+                "runId": run_id,
+                "elapsedMs": total_ms,
+                "totalMs": total_ms,
+                "total": guard.total,
+                "success": guard.success,
+                "failed": guard.failed,
+                "rps": if seconds > 0.0 { guard.total as f64 / seconds } else { 0.0 },
+            }),
+        );
     }
 
     let elapsed = start.elapsed().as_secs_f64();

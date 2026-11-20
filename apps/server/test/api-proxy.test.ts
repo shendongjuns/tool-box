@@ -2,7 +2,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { ApiExecuteRequest, ApiLoadTestRequest } from "@toolbox/contracts";
-import { executeOnce, performRequest, runLoadTest } from "../src/api-proxy.js";
+import {
+  executeOnce,
+  getLoadTestJob,
+  performRequest,
+  runLoadTest,
+  startLoadTestJob,
+} from "../src/api-proxy.js";
 
 /**
  * 服务端代发请求（网页端走这条路）。
@@ -271,6 +277,73 @@ describe("runLoadTest", () => {
     );
     expect(result.total).toBeGreaterThan(0);
     expect(result.durationMs).toBeGreaterThanOrEqual(900);
+  });
+});
+
+describe("startLoadTestJob", () => {
+  /** 轮询到任务结束；服务端测试里没有别的等待手段，只能这样。 */
+  async function waitDone(runId: string, timeoutMs = 8000) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+      const job = getLoadTestJob(runId);
+      if (!job) throw new Error("任务不见了");
+      if (job.state !== "running") return job;
+      if (Date.now() > deadline) throw new Error("等压测结束超时");
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+
+  it("先返回任务号，再慢慢把进度和结果填进去", async () => {
+    const started = startLoadTestJob(loadTest({ concurrency: 2, durationSeconds: 1 }));
+    expect(started.runId.length).toBeGreaterThan(0);
+
+    // 刚开跑时是 running，还没有结果
+    const early = getLoadTestJob(started.runId);
+    expect(early?.state).toBe("running");
+    expect(early?.result).toBeNull();
+
+    const job = await waitDone(started.runId);
+    expect(job.state).toBe("done");
+    expect(job.result?.total).toBeGreaterThan(0);
+    // 收尾补的那条满格进度：进度条不该永远差最后一格
+    expect(job.progress?.elapsedMs).toBe(job.progress?.totalMs);
+    expect(job.message).toBeNull();
+  });
+
+  it("压测过程中会吐出中间进度", async () => {
+    const started = startLoadTestJob(loadTest({ concurrency: 2, durationSeconds: 2 }));
+
+    let sawProgress = false;
+    const deadline = Date.now() + 1500;
+    while (Date.now() < deadline) {
+      const job = getLoadTestJob(started.runId);
+      if (
+        job?.progress &&
+        job.progress.total > 0 &&
+        job.progress.elapsedMs < job.progress.totalMs
+      ) {
+        sawProgress = true;
+        break;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+
+    expect(sawProgress).toBe(true);
+    await waitDone(started.runId, 10000);
+  });
+
+  it("沿用前端传下来的 runId，不另造一个", async () => {
+    const started = startLoadTestJob(
+      loadTest({ runId: "run-from-frontend", concurrency: 1, durationSeconds: 1 }),
+    );
+    expect(started.runId).toBe("run-from-frontend");
+    // 必须等它跑完：后台还在发请求的话，后面数请求次数的用例会数错
+    const job = await waitDone(started.runId);
+    expect(job.state).toBe("done");
+  });
+
+  it("不存在的任务返回 null，让路由层去回 404", () => {
+    expect(getLoadTestJob("run-does-not-exist")).toBeNull();
   });
 });
 

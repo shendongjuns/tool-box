@@ -1,8 +1,11 @@
 import type {
   ApiExecuteRequest,
   ApiKeyValue,
+  ApiLoadTestJob,
+  ApiLoadTestProgress,
   ApiLoadTestRequest,
   ApiLoadTestResult,
+  ApiLoadTestStartResponse,
   ApiResponse,
 } from "@toolbox/contracts";
 
@@ -32,6 +35,9 @@ const MAX_LATENCY_SAMPLES = 100_000;
 
 /** 压测最多记录的「不同错误信息」条数。 */
 const MAX_ERROR_KINDS = 20;
+
+/** 压测进度推送间隔。和桌面端 Rust 侧保持一致，两边的进度条节奏才一样。 */
+const PROGRESS_INTERVAL_MS = 250;
 
 /** 一次请求的结果，压测复用。 */
 interface Outcome {
@@ -313,21 +319,150 @@ class Stats {
   }
 }
 
+/* ---------------- 压测任务 ---------------- */
+
+/**
+ * 网页端的压测是「后台开跑 + 轮询取进度」。
+ *
+ * 为什么不直接让浏览器挂一个六十秒的请求等结果：中途拿不到任何数字，
+ * 用户只能盯着转圈；而且那个请求也没法取消，用户想停就得刷新页面。
+ * 拆成两个短请求之后，进度、超时、失败都能各自表述清楚。
+ *
+ * 任务只活在内存里：服务重启就没了，压测本来也是「跑完就看」的东西，
+ * 没有持久化的必要。留 20 条上限和 5 分钟寿命，防止有人反复点把内存堆满。
+ */
+interface LoadTestJobEntry {
+  runId: string;
+  state: "running" | "done" | "failed";
+  progress: ApiLoadTestProgress | null;
+  result: ApiLoadTestResult | null;
+  message: string | null;
+  createdAt: number;
+}
+
+const LOAD_TEST_JOBS = new Map<string, LoadTestJobEntry>();
+const MAX_LOAD_TEST_JOBS = 20;
+const LOAD_TEST_JOB_TTL_MS = 5 * 60_000;
+
+function pruneLoadTestJobs(now: number): void {
+  for (const [runId, job] of LOAD_TEST_JOBS) {
+    if (job.state !== "running" && now - job.createdAt > LOAD_TEST_JOB_TTL_MS) {
+      LOAD_TEST_JOBS.delete(runId);
+    }
+  }
+  // 还是太多就按创建时间丢最老的（正在跑的留着，它们自己会结束）
+  if (LOAD_TEST_JOBS.size > MAX_LOAD_TEST_JOBS) {
+    const finished = [...LOAD_TEST_JOBS.entries()]
+      .filter(([, job]) => job.state !== "running")
+      .sort((a, b) => a[1].createdAt - b[1].createdAt);
+    for (const [runId] of finished.slice(0, LOAD_TEST_JOBS.size - MAX_LOAD_TEST_JOBS)) {
+      LOAD_TEST_JOBS.delete(runId);
+    }
+  }
+}
+
+/** 开一轮压测，立刻返回任务号，进度与结果后面来取。 */
+export function startLoadTestJob(input: ApiLoadTestRequest): ApiLoadTestStartResponse {
+  const now = Date.now();
+  pruneLoadTestJobs(now);
+
+  const runId =
+    input.runId && input.runId.length > 0
+      ? input.runId
+      : `run-${now.toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+  const job: LoadTestJobEntry = {
+    runId,
+    state: "running",
+    progress: null,
+    result: null,
+    message: null,
+    createdAt: now,
+  };
+  LOAD_TEST_JOBS.set(runId, job);
+
+  // 不 await：调用方要的是任务号，不是结果。
+  void runLoadTest(input, (progress) => {
+    job.progress = progress;
+  })
+    .then((result) => {
+      job.state = "done";
+      job.result = result;
+      job.progress = {
+        runId,
+        elapsedMs: result.durationMs,
+        totalMs: result.durationMs,
+        total: result.total,
+        success: result.success,
+        failed: result.failed,
+        rps: result.rps,
+      };
+    })
+    .catch((error: unknown) => {
+      job.state = "failed";
+      job.message = error instanceof Error ? error.message : "压测失败";
+    });
+
+  return { runId };
+}
+
+/** 取一轮压测的状态；任务不存在返回 null。 */
+export function getLoadTestJob(runId: string): ApiLoadTestJob | null {
+  const job = LOAD_TEST_JOBS.get(runId);
+  if (!job) return null;
+  return {
+    runId: job.runId,
+    state: job.state,
+    progress: job.progress,
+    result: job.result,
+    message: job.message,
+  };
+}
+
 function percentile(sorted: number[], ratio: number): number {
   if (sorted.length === 0) return 0;
   const index = Math.min(Math.ceil(sorted.length * ratio) - 1, sorted.length - 1);
   return sorted[Math.max(index, 0)] ?? 0;
 }
 
-export async function runLoadTest(input: ApiLoadTestRequest): Promise<ApiLoadTestResult> {
+export async function runLoadTest(
+  input: ApiLoadTestRequest,
+  onProgress?: (progress: ApiLoadTestProgress) => void,
+): Promise<ApiLoadTestResult> {
   // 地址在开跑前先校验一次：否则每个 worker 各失败一遍，
   // 一秒能攒出几万条同样的错误，界面还显示「压测完成」。
   parseUrl(input.url);
 
   const concurrency = Math.min(Math.max(input.concurrency, 1), 200);
   const durationMs = Math.min(Math.max(input.durationSeconds, 1), 60) * 1000;
-  const deadline = Date.now() + durationMs;
+  const startedAt = Date.now();
+  const deadline = startedAt + durationMs;
   const stats = new Stats();
+
+  /*
+   * 进度播报。
+   *
+   * 定时读一次统计快照，而不是每个 worker 各推一条 ——
+   * 并发 200 时后者一秒能推几万条，前端光是重渲染就卡死。
+   * timer.unref() 让这个定时器不拖住进程退出。
+   */
+  let progressTimer: NodeJS.Timeout | null = null;
+  if (onProgress) {
+    progressTimer = setInterval(() => {
+      const elapsedMs = Math.min(Date.now() - startedAt, durationMs);
+      const seconds = elapsedMs / 1000;
+      onProgress({
+        runId: input.runId ?? "",
+        elapsedMs,
+        totalMs: durationMs,
+        total: stats.total,
+        success: stats.success,
+        failed: stats.failed,
+        rps: seconds > 0 ? stats.total / seconds : 0,
+      });
+    }, PROGRESS_INTERVAL_MS);
+    progressTimer.unref?.();
+  }
 
   const worker = async (): Promise<void> => {
     while (Date.now() < deadline) {
@@ -343,8 +478,11 @@ export async function runLoadTest(input: ApiLoadTestRequest): Promise<ApiLoadTes
     }
   };
 
-  const startedAt = Date.now();
-  await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  try {
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  } finally {
+    if (progressTimer) clearInterval(progressTimer);
+  }
   const elapsed = Date.now() - startedAt;
 
   stats.latencies.sort((a, b) => a - b);

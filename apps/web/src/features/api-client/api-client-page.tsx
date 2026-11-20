@@ -4,6 +4,7 @@ import type {
   ApiCollection,
   ApiEnvironment,
   ApiExecuteRequest,
+  ApiLoadTestProgress,
   ApiLoadTestResult,
   ApiRequest,
   ApiResponse,
@@ -54,7 +55,7 @@ type RightTab = "request" | "load";
 
 export function ApiClientPage() {
   const api = useApi();
-  const { doc, loading, saveState, commit } = useApiClientDoc();
+  const { doc, loading, ready, loadError: docError, reload, saveState, commit } = useApiClientDoc();
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
@@ -65,6 +66,7 @@ export function ApiClientPage() {
   const [requestError, setRequestError] = React.useState<string | null>(null);
 
   const [loadRunning, setLoadRunning] = React.useState(false);
+  const [loadProgress, setLoadProgress] = React.useState<ApiLoadTestProgress | null>(null);
   const [loadResult, setLoadResult] = React.useState<ApiLoadTestResult | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [loadParams, setLoadParams] = React.useState<LoadTestParams>(LOAD_PARAMS_DEFAULT);
@@ -86,15 +88,19 @@ export function ApiClientPage() {
    * 第一次打开（文档里一个请求都没有）时自动建一个空请求。
    * 「空白页 + 一个新建按钮」对这一页没有意义：用户点进来就是想发请求。
    * seeded 保证只做一次，之后用户删光了也不再自动补。
+   *
+   * 必须等 ready —— 也就是服务端文档真的铺进本地草稿 —— 再判断要不要建。
+   * 只等 loading 会踩一个很脏的坑：ready 之前 doc 还是空文档，
+   * 这时建出来的「空文档 + 一个请求」会被当成用户的工作区写回服务端。
    */
   const seeded = React.useRef(false);
   React.useEffect(() => {
-    if (seeded.current || loading) return;
+    if (seeded.current || !ready) return;
     seeded.current = true;
     commit((current) =>
       current.requests.length > 0 ? current : { ...current, requests: [createRequest(null)] },
     );
-  }, [loading, commit]);
+  }, [ready, commit]);
 
   const updateRequest = React.useCallback(
     (patch: Partial<ApiRequest>) => {
@@ -122,11 +128,12 @@ export function ApiClientPage() {
     setTab("request");
   };
 
-  const patchCollection = (collection: ApiCollection, patch: Partial<ApiCollection>) => {
+  /** 就地改名收尾：树上提交过来的就是改好名字的整条，直接替换。 */
+  const patchCollection = (collection: ApiCollection) => {
     commit((current) => ({
       ...current,
       collections: current.collections.map((item) =>
-        item.id === collection.id ? { ...item, ...patch } : item,
+        item.id === collection.id ? collection : item,
       ),
     }));
   };
@@ -165,12 +172,10 @@ export function ApiClientPage() {
     setSelectedId(copy.id);
   };
 
-  const patchRequest = (request: ApiRequest, patch: Partial<ApiRequest>) => {
+  const patchRequest = (request: ApiRequest) => {
     commit((current) => ({
       ...current,
-      requests: current.requests.map((item) =>
-        item.id === request.id ? { ...item, ...patch } : item,
-      ),
+      requests: current.requests.map((item) => (item.id === request.id ? request : item)),
     }));
   };
 
@@ -259,21 +264,27 @@ export function ApiClientPage() {
     }
 
     setLoadRunning(true);
+    setLoadProgress(null);
     setLoadError(null);
     setLoadResult(null);
     try {
       setLoadResult(
-        await loadTest(api, {
-          ...payload,
-          timeoutMs: loadParams.timeoutMs,
-          concurrency: loadParams.concurrency,
-          durationSeconds: loadParams.durationSeconds,
-        }),
+        await loadTest(
+          api,
+          {
+            ...payload,
+            timeoutMs: loadParams.timeoutMs,
+            concurrency: loadParams.concurrency,
+            durationSeconds: loadParams.durationSeconds,
+          },
+          setLoadProgress,
+        ),
       );
     } catch (error) {
       setLoadError(describeError(error));
     } finally {
       setLoadRunning(false);
+      setLoadProgress(null);
     }
   };
 
@@ -294,22 +305,24 @@ export function ApiClientPage() {
           onStartRename={setRenamingId}
           onCreateCollection={addCollection}
           onCreateRequest={addRequest}
-          onRenameCollection={(collection) => {
-            const name = window.prompt("集合名称", collection.name);
-            if (name && name.trim()) patchCollection(collection, { name: name.trim() });
-          }}
+          onRenameCollection={patchCollection}
           onDeleteCollection={removeCollection}
           onDuplicateRequest={duplicateRequest}
-          onRenameRequest={(request) => {
-            const name = window.prompt("请求名称", request.name);
-            if (name && name.trim()) patchRequest(request, { name: name.trim() });
-          }}
+          onRenameRequest={patchRequest}
           onDeleteRequest={removeRequest}
         />
 
         <div className="flex min-h-0 flex-1 flex-col">
           {loading ? (
             <Centered>正在读取…</Centered>
+          ) : docError ? (
+            <Centered>
+              <p>没能读到你的工作区。</p>
+              <p className="mt-1 text-xs text-muted-foreground">{docError}</p>
+              <Button size="sm" variant="outline" className="mt-3" onClick={reload}>
+                再试一次
+              </Button>
+            </Centered>
           ) : !selected ? (
             <Centered>
               <p>左边还没有选中的请求。</p>
@@ -334,6 +347,7 @@ export function ApiClientPage() {
               {tab === "load" ? (
                 <LoadTestPanel
                   running={loadRunning}
+                  progress={loadProgress}
                   result={loadResult}
                   error={loadError}
                   params={loadParams}
