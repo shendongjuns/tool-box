@@ -45,7 +45,7 @@ export function KeyValueEditor({
   };
 
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-2">
       {rows.map((row, index) => (
         <div key={index} className="flex items-center gap-2">
           <input
@@ -59,14 +59,14 @@ export function KeyValueEditor({
             value={row.key}
             onChange={(event) => update(index, { key: event.target.value })}
             placeholder={keyPlaceholder}
-            className="h-8 flex-1 font-mono text-xs"
+            className="h-9 flex-1 font-mono text-sm"
             aria-label={"第 " + String(index + 1) + " 项名称"}
           />
           <Input
             value={row.value}
             onChange={(event) => update(index, { value: event.target.value })}
             placeholder={valuePlaceholder}
-            className="h-8 flex-[2] font-mono text-xs"
+            className="h-9 flex-[2] font-mono text-sm"
             aria-label={"第 " + String(index + 1) + " 项的值"}
           />
           <button
@@ -75,7 +75,7 @@ export function KeyValueEditor({
             className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
             aria-label={"删除第 " + String(index + 1) + " 项"}
           >
-            <Trash2 className="h-3.5 w-3.5" />
+            <Trash2 className="h-4 w-4" />
           </button>
         </div>
       ))}
@@ -91,7 +91,7 @@ export function KeyValueEditor({
             if (event.key === "Enter") commitDraft();
           }}
           placeholder={keyPlaceholder}
-          className="h-8 flex-1 border-dashed font-mono text-xs"
+          className="h-9 flex-1 border-dashed font-mono text-sm"
           aria-label="新增一项名称"
         />
         <Input
@@ -102,10 +102,10 @@ export function KeyValueEditor({
             if (event.key === "Enter") commitDraft();
           }}
           placeholder={valuePlaceholder}
-          className="h-8 flex-[2] border-dashed font-mono text-xs"
+          className="h-9 flex-[2] border-dashed font-mono text-sm"
           aria-label="新增一项的值"
         />
-        <span className="w-[26px] shrink-0" aria-hidden="true" />
+        <span className="w-[28px] shrink-0" aria-hidden="true" />
       </div>
     </div>
   );

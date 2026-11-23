@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Gauge, Send } from "lucide-react";
+import { Download, Gauge, Send, Upload } from "lucide-react";
 import type {
   ApiCollection,
   ApiEnvironment,
@@ -12,6 +12,15 @@ import type {
 import { ApiError } from "@toolbox/api-client";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useApi } from "@/lib/api-context";
 import { cn } from "@/lib/utils";
 import { CollectionTree } from "./collection-tree";
@@ -20,6 +29,8 @@ import { RequestEditor } from "./request-editor";
 import { ResponsePanel } from "./response-panel";
 import { useApiClientDoc } from "./doc-store";
 import { loadTest, requestOnce } from "./transport";
+import { clearFilesOf, getPickedFile, readFileAsBase64 } from "./file-store";
+import { importOpenApi } from "./openapi-import";
 import {
   buildHeaders,
   buildUrl,
@@ -51,11 +62,14 @@ const LOAD_PARAMS_DEFAULT: LoadTestParams = {
   timeoutMs: 10_000,
 };
 
+/** 导入文件的体积上限。OpenAPI 文档再大也很少超过这个数，超过多半是选错文件。 */
+const MAX_IMPORT_BYTES = 8 * 1024 * 1024;
+
 type RightTab = "request" | "load";
 
 export function ApiClientPage() {
   const api = useApi();
-  const { doc, loading, ready, loadError: docError, reload, saveState, commit } = useApiClientDoc();
+  const { doc, loading, ready, loadError: docError, reload, commit } = useApiClientDoc();
 
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const [renamingId, setRenamingId] = React.useState<string | null>(null);
@@ -70,6 +84,15 @@ export function ApiClientPage() {
   const [loadResult, setLoadResult] = React.useState<ApiLoadTestResult | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [loadParams, setLoadParams] = React.useState<LoadTestParams>(LOAD_PARAMS_DEFAULT);
+
+  /** 待确认的删除动作。二次确认统一走一个弹窗，而不是各删各的。 */
+  const [pendingDelete, setPendingDelete] = React.useState<
+    | { kind: "collection"; collection: ApiCollection }
+    | { kind: "request"; request: ApiRequest }
+    | null
+  >(null);
+
+  const [importOpen, setImportOpen] = React.useState(false);
 
   /*
    * 选中项由「显式选中」和「文档里的第一个请求」共同决定，
@@ -138,28 +161,44 @@ export function ApiClientPage() {
     }));
   };
 
-  const removeCollection = (collection: ApiCollection) => {
-    const count = doc.requests.filter((item) => item.collectionId === collection.id).length;
-    /*
-     * 集合里的请求不跟着消失，而是退回「未分组」。
-     * 删除目录不该顺手删掉里面几十个调好的请求 —— 那是最难重建的东西。
-     */
-    if (count > 0) {
-      const question =
-        "「" +
-        collection.name +
-        "」里还有 " +
-        String(count) +
-        " 个请求，删除集合后它们会回到「未分组」。继续吗？";
-      if (!window.confirm(question)) return;
-    }
+  /** 把请求挪到另一个集合（null = 未分组）。拖放和右键菜单都走这里。 */
+  const moveRequest = (requestId: string, collectionId: string | null) => {
+    const target = doc.requests.find((item) => item.id === requestId);
+    if (!target || target.collectionId === collectionId) return;
     commit((current) => ({
       ...current,
-      collections: current.collections.filter((item) => item.id !== collection.id),
       requests: current.requests.map((item) =>
-        item.collectionId === collection.id ? { ...item, collectionId: null } : item,
+        item.id === requestId ? { ...item, collectionId } : item,
       ),
     }));
+  };
+
+  const confirmDelete = () => {
+    if (!pendingDelete) return;
+    if (pendingDelete.kind === "collection") {
+      const collection = pendingDelete.collection;
+      /*
+       * 集合里的请求不跟着消失，而是退回「未分组」。
+       * 删除目录不该顺手删掉里面几十个调好的请求 —— 那是最难重建的东西。
+       */
+      commit((current) => ({
+        ...current,
+        collections: current.collections.filter((item) => item.id !== collection.id),
+        requests: current.requests.map((item) =>
+          item.collectionId === collection.id ? { ...item, collectionId: null } : item,
+        ),
+      }));
+    } else {
+      const request = pendingDelete.request;
+      clearFilesOf(request.id);
+      commit((current) => ({
+        ...current,
+        requests: current.requests.filter((item) => item.id !== request.id),
+      }));
+      // selectedId 指向已删除的请求时，上面派生出的 effectiveId 会自动退回第一个
+      if (renamingId === request.id) setRenamingId(null);
+    }
+    setPendingDelete(null);
   };
 
   const duplicateRequest = (request: ApiRequest) => {
@@ -167,6 +206,7 @@ export function ApiClientPage() {
       ...request,
       id: newId("req"),
       name: request.name + " 副本",
+      form: request.form.map((row) => ({ ...row })),
     };
     commit((current) => ({ ...current, requests: [...current.requests, copy] }));
     setSelectedId(copy.id);
@@ -177,15 +217,6 @@ export function ApiClientPage() {
       ...current,
       requests: current.requests.map((item) => (item.id === request.id ? request : item)),
     }));
-  };
-
-  const removeRequest = (request: ApiRequest) => {
-    commit((current) => ({
-      ...current,
-      requests: current.requests.filter((item) => item.id !== request.id),
-    }));
-    // selectedId 指向已删除的请求时，上面派生出的 effectiveId 会自动退回第一个
-    if (renamingId === request.id) setRenamingId(null);
   };
 
   const selectEnvironment = (id: string | null) => {
@@ -216,19 +247,61 @@ export function ApiClientPage() {
     }));
   };
 
-  /** 把编辑器里的请求变成真正要发出去的东西：换变量、拼参数、过滤停用行。 */
-  const buildPayload = (request: ApiRequest): ApiExecuteRequest => ({
-    method: request.method,
-    url: buildUrl(request, vars),
-    headers: buildHeaders(request, vars).filter((row) => row.enabled),
-    bodyType: request.bodyType,
-    body: request.bodyType === "none" ? "" : resolveVars(request.body, vars),
-    timeoutMs: DEFAULT_TIMEOUT_MS,
-  });
+  /**
+   * 把编辑器里的请求变成真正要发出去的东西：换变量、拼参数、过滤停用行。
+   *
+   * multipart 与 binary 要额外读文件内容，所以这里是异步的 ——
+   * 文件只在内存里，读一次就够，不写回文档。
+   */
+  const buildPayload = async (request: ApiRequest): Promise<ApiExecuteRequest> => {
+    const base = {
+      method: request.method,
+      url: buildUrl(request, vars),
+      headers: buildHeaders(request, vars).filter((row) => row.enabled),
+      timeoutMs: DEFAULT_TIMEOUT_MS,
+    };
+
+    if (request.bodyType === "multipart") {
+      const parts: ApiExecuteRequest["parts"] = [];
+      for (const row of request.form) {
+        if (!row.enabled || !row.key.trim()) continue;
+        if (row.kind === "file") {
+          const picked = getPickedFile(request.id, row.key);
+          if (!picked) continue;
+          parts.push({
+            key: row.key.trim(),
+            kind: "file",
+            value: await readFileAsBase64(picked.file),
+            filename: picked.file.name,
+            contentType: picked.file.type || "application/octet-stream",
+          });
+        } else {
+          parts.push({
+            key: row.key.trim(),
+            kind: "text",
+            value: resolveVars(row.value, vars),
+          });
+        }
+      }
+      return { ...base, bodyType: "multipart", body: "", bodyEncoding: "text", parts };
+    }
+
+    if (request.bodyType === "binary") {
+      return { ...base, bodyType: "binary", body: request.body, bodyEncoding: "base64", parts: [] };
+    }
+
+    return {
+      ...base,
+      bodyType: request.bodyType,
+      body: request.bodyType === "none" ? "" : resolveVars(request.body, vars),
+      bodyEncoding: "text",
+      parts: [],
+    };
+  };
 
   const send = async () => {
     if (!selected || sending) return;
-    const payload = buildPayload(selected);
+    const payload = await buildPayload(selected);
     if (!payload.url.trim()) return;
 
     const texts = [
@@ -257,7 +330,7 @@ export function ApiClientPage() {
 
   const startLoadTest = async () => {
     if (!selected || loadRunning) return;
-    const payload = buildPayload(selected);
+    const payload = await buildPayload(selected);
     if (!payload.url.trim()) {
       setLoadError("先填一个能请求的地址。");
       return;
@@ -288,29 +361,92 @@ export function ApiClientPage() {
     }
   };
 
-  const saveLabel = saveState === "saving" ? "保存中…" : saveState === "saved" ? "已保存" : "";
+  /** 导入：解析出来的集合 / 请求 / 环境整体并进当前文档。 */
+  const applyImport = (result: ReturnType<typeof importOpenApi>) => {
+    commit((current) => {
+      /*
+       * 同名集合合并，而不是每次都新建一个。
+       * 同一个 OpenAPI 文档导入两次时，谁都不想看到两排「用户管理」。
+       */
+      const collections = [...current.collections];
+      const idByTag = new Map<string, string>();
+      for (const incoming of result.collections) {
+        const existing = collections.find((item) => item.name === incoming.name);
+        if (existing) {
+          idByTag.set(incoming.id, existing.id);
+        } else {
+          collections.push(incoming);
+          idByTag.set(incoming.id, incoming.id);
+        }
+      }
+
+      const requests = [
+        ...current.requests,
+        ...result.requests.map((request) => ({
+          ...request,
+          collectionId: request.collectionId ? (idByTag.get(request.collectionId) ?? null) : null,
+        })),
+      ].slice(0, 2000);
+
+      // 环境只补不覆盖：导入不该动用户已经调好的变量
+      const environments = [...current.environments];
+      for (const incoming of result.environments) {
+        if (!environments.some((item) => item.name === incoming.name)) {
+          environments.push(incoming);
+        }
+      }
+
+      return { ...current, collections, requests, environments };
+    });
+
+    if (result.requests.length > 0) setSelectedId(result.requests[0]!.id);
+    setTab("request");
+    toast.success(
+      "已导入 " +
+        String(result.requests.length) +
+        " 个接口，分到 " +
+        String(result.collections.length) +
+        " 个集合",
+    );
+    for (const warning of result.warnings.slice(0, 3)) toast.warning(warning);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="flex min-h-0 flex-1">
-        <CollectionTree
-          collections={doc.collections}
-          requests={doc.requests}
-          selectedId={selected ? selected.id : null}
-          renamingId={renamingId}
-          onSelect={(id) => {
-            setSelectedId(id);
-            setTab("request");
-          }}
-          onStartRename={setRenamingId}
-          onCreateCollection={addCollection}
-          onCreateRequest={addRequest}
-          onRenameCollection={patchCollection}
-          onDeleteCollection={removeCollection}
-          onDuplicateRequest={duplicateRequest}
-          onRenameRequest={patchRequest}
-          onDeleteRequest={removeRequest}
-        />
+        <div className="flex min-h-0 shrink-0 flex-col">
+          <CollectionTree
+            collections={doc.collections}
+            requests={doc.requests}
+            selectedId={selected ? selected.id : null}
+            renamingId={renamingId}
+            onSelect={(id) => {
+              setSelectedId(id);
+              setTab("request");
+            }}
+            onStartRename={setRenamingId}
+            onCreateCollection={addCollection}
+            onCreateRequest={addRequest}
+            onRenameCollection={patchCollection}
+            onDeleteCollection={(collection) =>
+              setPendingDelete({ kind: "collection", collection })
+            }
+            onDuplicateRequest={duplicateRequest}
+            onRenameRequest={patchRequest}
+            onDeleteRequest={(request) => setPendingDelete({ kind: "request", request })}
+            onMoveRequest={moveRequest}
+          />
+          <div className="shrink-0 border-t border-border p-1.5">
+            <Button
+              variant="ghost"
+              onClick={() => setImportOpen(true)}
+              className="w-full justify-start text-muted-foreground hover:text-foreground"
+            >
+              <Upload className="h-4 w-4" />
+              导入 OpenAPI
+            </Button>
+          </div>
+        </div>
 
         <div className="flex min-h-0 flex-1 flex-col">
           {loading ? (
@@ -318,30 +454,35 @@ export function ApiClientPage() {
           ) : docError ? (
             <Centered>
               <p>没能读到你的工作区。</p>
-              <p className="mt-1 text-xs text-muted-foreground">{docError}</p>
-              <Button size="sm" variant="outline" className="mt-3" onClick={reload}>
+              <p className="mt-1 text-sm text-muted-foreground">{docError}</p>
+              <Button variant="outline" className="mt-3" onClick={reload}>
                 再试一次
               </Button>
             </Centered>
           ) : !selected ? (
             <Centered>
               <p>左边还没有选中的请求。</p>
-              <Button size="sm" variant="outline" className="mt-3" onClick={() => addRequest(null)}>
-                新建一个请求
-              </Button>
+              <div className="mt-3 flex items-center gap-2">
+                <Button variant="outline" onClick={() => addRequest(null)}>
+                  新建一个请求
+                </Button>
+                <Button variant="ghost" onClick={() => setImportOpen(true)}>
+                  <Upload className="h-4 w-4" />
+                  导入 OpenAPI
+                </Button>
+              </div>
             </Centered>
           ) : (
             <>
               <div className="flex shrink-0 items-center gap-0.5 border-b border-border px-2 py-1">
                 <TabButton active={tab === "request"} onClick={() => setTab("request")}>
-                  <Send className="h-3.5 w-3.5" />
+                  <Send className="h-4 w-4" />
                   请求
                 </TabButton>
                 <TabButton active={tab === "load"} onClick={() => setTab("load")}>
-                  <Gauge className="h-3.5 w-3.5" />
+                  <Gauge className="h-4 w-4" />
                   压测
                 </TabButton>
-                <span className="ml-auto pr-1 text-[11px] text-muted-foreground">{saveLabel}</span>
               </div>
 
               {tab === "load" ? (
@@ -352,7 +493,7 @@ export function ApiClientPage() {
                   error={loadError}
                   params={loadParams}
                   onParamsChange={setLoadParams}
-                  onStart={startLoadTest}
+                  onStart={() => void startLoadTest()}
                 />
               ) : (
                 <>
@@ -362,18 +503,17 @@ export function ApiClientPage() {
                       environments={doc.environments}
                       activeEnvironmentId={doc.activeEnvironmentId}
                       sending={sending}
-                      saveLabel=""
                       onChange={updateRequest}
                       onSelectEnvironment={selectEnvironment}
                       onCreateEnvironment={addEnvironment}
                       onChangeEnvironment={patchEnvironment}
                       onDeleteEnvironment={removeEnvironment}
-                      onSend={send}
+                      onSend={() => void send()}
                     />
                   </div>
                   <div className="flex min-h-0 flex-1 flex-col overflow-hidden border-t border-border">
                     {requestError ? (
-                      <div className="flex items-start gap-2 px-3 py-3 text-xs text-destructive">
+                      <div className="flex items-start gap-2 px-3 py-3 text-sm text-destructive">
                         <span className="font-medium">请求失败：</span>
                         <span className="break-all">{requestError}</span>
                       </div>
@@ -381,7 +521,7 @@ export function ApiClientPage() {
                       <ResponsePanel response={response} />
                     ) : (
                       <Centered>
-                        <p className="text-xs text-muted-foreground">
+                        <p className="text-sm text-muted-foreground">
                           按「发送」或地址栏回车，响应会出现在这里。
                         </p>
                       </Centered>
@@ -393,7 +533,181 @@ export function ApiClientPage() {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        open={pendingDelete !== null}
+        destructive
+        title={
+          pendingDelete?.kind === "collection"
+            ? "删除集合「" + pendingDelete.collection.name + "」"
+            : "删除请求「" +
+              (pendingDelete?.kind === "request" ? pendingDelete.request.name : "") +
+              "」"
+        }
+        description={deleteDescription(doc, pendingDelete)}
+        confirmLabel="删除"
+        onConfirm={confirmDelete}
+        onCancel={() => setPendingDelete(null)}
+      />
+
+      <ImportDialog
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={(result) => {
+          applyImport(result);
+          setImportOpen(false);
+        }}
+      />
     </div>
+  );
+}
+
+/** 删除前把后果说清楚：删集合不删请求，删请求就真没了。 */
+function deleteDescription(
+  doc: { requests: ApiRequest[] },
+  pending:
+    | { kind: "collection"; collection: ApiCollection }
+    | { kind: "request"; request: ApiRequest }
+    | null,
+): React.ReactNode {
+  if (!pending) return null;
+  if (pending.kind === "collection") {
+    const count = doc.requests.filter((item) => item.collectionId === pending.collection.id).length;
+    if (count === 0) return "这个集合里没有请求，删掉不会影响别的东西。";
+    return "集合里的 " + String(count) + " 个请求会回到「未分组」，不会被删除。";
+  }
+  return "这个请求会被删掉，不能撤销。";
+}
+
+/* ---------------- 导入弹窗 ---------------- */
+
+function ImportDialog({
+  open,
+  onClose,
+  onImported,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onImported: (result: ReturnType<typeof importOpenApi>) => void;
+}) {
+  const [text, setText] = React.useState("");
+  const [fileName, setFileName] = React.useState("");
+  const [error, setError] = React.useState<string | null>(null);
+  const fileRef = React.useRef<HTMLInputElement>(null);
+
+  /*
+   * 关掉就清空：下次打开是干净的，也不会把上一次的内容误导入。
+   *
+   * 用 close() 就地清，而不是在 effect 里监听 open 变 false ——
+   * effect 里同步 setState 会触发级联渲染（lint 的 set-state-in-effect 规则）。
+   */
+  const close = () => {
+    setText("");
+    setFileName("");
+    setError(null);
+    if (fileRef.current) fileRef.current.value = "";
+    onClose();
+  };
+
+  const pickFile = () => fileRef.current?.click();
+
+  const onFile = (file: File) => {
+    if (file.size > MAX_IMPORT_BYTES) {
+      setError("文件超过 8 MB，多半不是接口文档。");
+      return;
+    }
+    setError(null);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        setError("读取文件失败。");
+        return;
+      }
+      setText(result);
+      setFileName(file.name);
+    };
+    reader.onerror = () => setError("读取文件失败。");
+    reader.readAsText(file);
+  };
+
+  const submit = () => {
+    const source = text.trim();
+    if (!source) {
+      setError("先粘贴内容，或者选一个文件。");
+      return;
+    }
+    try {
+      const result = importOpenApi(source);
+      close();
+      onImported(result);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : "解析失败");
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => (!next ? close() : undefined)}>
+      <DialogContent className="max-w-2xl">
+        <DialogHeader>
+          <DialogTitle>导入 OpenAPI</DialogTitle>
+          <DialogDescription>
+            支持 OpenAPI 3.0 / 3.1 与 Swagger 2.0，JSON 或 YAML 都行。导入后按接口的 tag 自动分组。
+          </DialogDescription>
+        </DialogHeader>
+
+        <div className="space-y-2">
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={pickFile}>
+              <Upload className="h-4 w-4" />
+              选择文件
+            </Button>
+            <span className="min-w-0 flex-1 truncate text-sm text-muted-foreground">
+              {fileName || "或者把内容直接粘在下面"}
+            </span>
+            <input
+              ref={fileRef}
+              type="file"
+              accept=".json,.yaml,.yml,application/json,text/yaml"
+              className="hidden"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) onFile(file);
+              }}
+            />
+          </div>
+
+          <textarea
+            value={text}
+            onChange={(event) => {
+              setText(event.target.value);
+              setError(null);
+            }}
+            placeholder={'{\n  "openapi": "3.0.0",\n  ...\n}'}
+            spellCheck={false}
+            aria-label="OpenAPI 文档内容"
+            className="h-64 w-full resize-none rounded-md border border-border bg-[var(--card)] p-2 font-mono text-sm outline-none focus:border-[var(--primary)]"
+          />
+
+          {error && (
+            <p className="flex items-start gap-1.5 text-sm text-destructive">
+              <span className="break-all">{error}</span>
+            </p>
+          )}
+        </div>
+
+        <DialogFooter>
+          <Button size="sm" variant="outline" onClick={close}>
+            取消
+          </Button>
+          <Button size="sm" onClick={submit} disabled={!text.trim()}>
+            <Download className="h-4 w-4" />
+            导入
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -421,7 +735,7 @@ function TabButton({
       aria-selected={active}
       role="tab"
       className={cn(
-        "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors",
+        "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm transition-colors",
         active
           ? "bg-accent font-medium text-foreground"
           : "text-muted-foreground hover:text-foreground",

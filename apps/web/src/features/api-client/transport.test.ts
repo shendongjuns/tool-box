@@ -18,6 +18,8 @@ const input: ApiExecuteRequest = {
   headers: [],
   bodyType: "none",
   body: "",
+  bodyEncoding: "text",
+  parts: [],
   timeoutMs: 5000,
 };
 

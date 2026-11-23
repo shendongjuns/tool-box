@@ -47,7 +47,9 @@ export function LoadTestPanel({
       {/* 参数条 */}
       <div className="flex flex-wrap items-end gap-3 border-b border-border px-3 py-2.5">
         <Field className="w-24">
-          <FieldLabel htmlFor="load-concurrency">并发数</FieldLabel>
+          <FieldLabel className="text-sm" htmlFor="load-concurrency">
+            并发数
+          </FieldLabel>
           <Input
             id="load-concurrency"
             type="number"
@@ -61,11 +63,13 @@ export function LoadTestPanel({
                 concurrency: clampNumber(event.target.value, 1, 200, params.concurrency),
               })
             }
-            className="h-8 text-xs"
+            className="h-9 text-sm"
           />
         </Field>
         <Field className="w-24">
-          <FieldLabel htmlFor="load-duration">时长（秒）</FieldLabel>
+          <FieldLabel className="text-sm" htmlFor="load-duration">
+            时长（秒）
+          </FieldLabel>
           <Input
             id="load-duration"
             type="number"
@@ -79,11 +83,13 @@ export function LoadTestPanel({
                 durationSeconds: clampNumber(event.target.value, 1, 60, params.durationSeconds),
               })
             }
-            className="h-8 text-xs"
+            className="h-9 text-sm"
           />
         </Field>
         <Field className="w-28">
-          <FieldLabel htmlFor="load-timeout">单请求超时</FieldLabel>
+          <FieldLabel className="text-sm" htmlFor="load-timeout">
+            单请求超时
+          </FieldLabel>
           <Input
             id="load-timeout"
             type="number"
@@ -99,7 +105,7 @@ export function LoadTestPanel({
                   1000,
               })
             }
-            className="h-8 text-xs"
+            className="h-9 text-sm"
           />
         </Field>
 
@@ -107,13 +113,13 @@ export function LoadTestPanel({
           {running ? (
             /* 压测在 Rust / 服务端一次性跑完，中途打断需要额外的取消通道；
                这里如实显示「跑着」，不摆一个按了没反应的停止键 */
-            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <span className="flex items-center gap-1.5 text-sm text-muted-foreground">
+              <Loader2 className="h-4 w-4 animate-spin" />
               压测中，到时间自动结束
             </span>
           ) : (
-            <Button size="sm" onClick={onStart}>
-              <Play className="mr-1.5 h-3.5 w-3.5" />
+            <Button onClick={onStart}>
+              <Play className="mr-1.5 h-4 w-4" />
               开始压测
             </Button>
           )}
@@ -135,7 +141,7 @@ export function LoadTestPanel({
             <p className="text-sm text-muted-foreground">
               调好并发与时长，点「开始压测」看接口扛不扛得住。
             </p>
-            <FieldHint className="max-w-md">
+            <FieldHint className="text-sm max-w-md">
               压测会真的向目标地址发请求。对着线上服务跑之前，先想清楚它是不是你的。
             </FieldHint>
           </div>
@@ -173,9 +179,9 @@ function LoadTestLiveView({
   return (
     <div className="space-y-4">
       <section>
-        <div className="mb-1.5 flex items-baseline justify-between text-xs">
+        <div className="mb-1.5 flex items-baseline justify-between text-sm">
           <span className="flex items-center gap-1.5 text-muted-foreground">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            <Loader2 className="h-4 w-4 animate-spin" />
             正在按 {params.concurrency} 并发跑 {params.durationSeconds} 秒
           </span>
           <span className="font-mono tabular-nums text-muted-foreground">
@@ -195,7 +201,7 @@ function LoadTestLiveView({
             style={{ width: String(ratio * 100) + "%" }}
           />
         </div>
-        <p className="mt-1 text-[11px] text-muted-foreground">
+        <p className="mt-1 text-sm text-muted-foreground">
           还剩约 {remainSeconds.toFixed(0)} 秒。中途停下要断掉正在飞的请求，这一版先让它跑完。
         </p>
       </section>
@@ -207,7 +213,7 @@ function LoadTestLiveView({
         <Metric label="实时吞吐" value={(progress?.rps ?? 0).toFixed(1)} unit="req/s" />
       </div>
 
-      {!progress && <p className="text-xs text-muted-foreground">正在起跑，第一批数字马上到…</p>}
+      {!progress && <p className="text-sm text-muted-foreground">正在起跑，第一批数字马上到…</p>}
     </div>
   );
 }
@@ -235,7 +241,7 @@ function LoadTestResultView({ result }: { result: ApiLoadTestResult }) {
       </div>
 
       <section>
-        <h4 className="mb-2 text-xs font-medium text-muted-foreground">延迟分位</h4>
+        <h4 className="mb-2 text-sm font-medium text-muted-foreground">延迟分位</h4>
         <div className="space-y-1.5">
           {(
             [
@@ -255,14 +261,14 @@ function LoadTestResultView({ result }: { result: ApiLoadTestResult }) {
             />
           ))}
         </div>
-        <p className="mt-2 text-[11px] text-muted-foreground">
+        <p className="mt-2 text-sm text-muted-foreground">
           平均 {formatMs(result.meanMs)}。半数请求快于 P50，九成快于 P90 ——
           尾部就是用户在抱怨的那部分。
         </p>
       </section>
 
       <section>
-        <h4 className="mb-2 text-xs font-medium text-muted-foreground">状态分布</h4>
+        <h4 className="mb-2 text-sm font-medium text-muted-foreground">状态分布</h4>
         <div className="space-y-1.5">
           {Object.entries(result.statusCounts)
             .sort((a, b) => b[1] - a[1])
@@ -286,12 +292,12 @@ function LoadTestResultView({ result }: { result: ApiLoadTestResult }) {
 
       {result.errors.length > 0 && (
         <section>
-          <h4 className="mb-2 text-xs font-medium text-muted-foreground">错误明细</h4>
+          <h4 className="mb-2 text-sm font-medium text-muted-foreground">错误明细</h4>
           <div className="space-y-1">
             {result.errors.map((item) => (
               <div
                 key={item.message}
-                className="flex items-start justify-between gap-3 rounded-md bg-muted/40 px-2.5 py-1.5 text-xs"
+                className="flex items-start justify-between gap-3 rounded-md bg-muted/40 px-2.5 py-1.5 text-sm"
               >
                 <span className="break-all text-destructive">{item.message}</span>
                 <Badge variant="outline" className="shrink-0">
@@ -319,7 +325,7 @@ function Metric({
 }) {
   return (
     <div className="rounded-lg border border-border bg-[var(--card)] px-3 py-2">
-      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div className="text-sm text-muted-foreground">{label}</div>
       <div
         className={cn(
           "mt-0.5 font-mono text-lg font-semibold tabular-nums",
@@ -328,7 +334,7 @@ function Metric({
         )}
       >
         {value}
-        {unit && <span className="ml-1 text-xs font-normal text-muted-foreground">{unit}</span>}
+        {unit && <span className="ml-1 text-sm font-normal text-muted-foreground">{unit}</span>}
       </div>
     </div>
   );
@@ -349,7 +355,7 @@ function PercentBar({
 }) {
   const ratio = Math.max(0, Math.min(1, value / (max || 1)));
   return (
-    <div className="flex items-center gap-2 text-xs">
+    <div className="flex items-center gap-2 text-sm">
       <span className={cn("w-16 shrink-0 font-mono text-muted-foreground", labelClassName)}>
         {label}
       </span>

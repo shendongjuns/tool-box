@@ -28,9 +28,43 @@ export const apiKeyValueSchema = z.object({
 });
 export type ApiKeyValue = z.infer<typeof apiKeyValueSchema>;
 
-/** 请求体形态。 */
-export const apiBodyTypeSchema = z.enum(["none", "json", "text", "form"]);
+/**
+ * 请求体形态。
+ *
+ * - none      不带请求体
+ * - json      application/json
+ * - xml       application/xml（SOAP 与老接口还在用，值得单列）
+ * - text      text/plain
+ * - form      application/x-www-form-urlencoded，纯文本键值
+ * - multipart multipart/form-data，可以带文件
+ * - binary    application/octet-stream，内容按 base64 存
+ */
+export const apiBodyTypeSchema = z.enum([
+  "none",
+  "json",
+  "xml",
+  "text",
+  "form",
+  "multipart",
+  "binary",
+]);
 export type ApiBodyType = z.infer<typeof apiBodyTypeSchema>;
+
+/**
+ * 表单字段（仅 multipart 用）。
+ *
+ * kind 为 file 时 value 存的是文件名（给人看的），真正的字节由前端在发送前
+ * 读成 base64 放进 apiMultipartPart 里 —— 文件内容不进工作区文档：
+ * 一份文档要整体读写，塞进几十 MB 的文件会让每次保存都变成灾难。
+ */
+export const apiFormFieldSchema = z.object({
+  key: z.string().max(256),
+  /** text 时是值；file 时是文件名 */
+  value: z.string().max(1024),
+  enabled: z.boolean(),
+  kind: z.enum(["text", "file"]),
+});
+export type ApiFormField = z.infer<typeof apiFormFieldSchema>;
 
 export const apiCollectionSchema = z.object({
   id: z.string().max(64),
@@ -48,7 +82,10 @@ export const apiRequestSchema = z.object({
   query: z.array(apiKeyValueSchema).max(100),
   headers: z.array(apiKeyValueSchema).max(100),
   bodyType: apiBodyTypeSchema,
+  /** 请求体内容。binary 类型时这里是 base64。 */
   body: z.string().max(2 * 1024 * 1024),
+  /** multipart 的表单字段。default 是为了让没有这个字段的旧文档继续能读。 */
+  form: z.array(apiFormFieldSchema).max(100).default([]),
 });
 export type ApiRequest = z.infer<typeof apiRequestSchema>;
 
@@ -105,12 +142,39 @@ export type PutApiClientDocRequest = z.infer<typeof putApiClientDocRequestSchema
  * 传的是**完整请求定义**而不是请求 id —— 用户可能还没保存就想试一下，
  * 让服务端去读库反而要多一次往返、还要处理「草稿不在库里」。
  */
+/**
+ * multipart 的一个分段。
+ *
+ * 文件内容在这里是 base64 —— 工作区文档里只存文件名，真正的字节
+ * 在「发送」这一刻才读进来，用完即弃。
+ */
+export const apiMultipartPartSchema = z.object({
+  key: z.string().max(256),
+  kind: z.enum(["text", "file"]),
+  /** text 分段是原文；file 分段是文件内容的 base64 */
+  value: z.string().max(16 * 1024 * 1024),
+  /** 仅 file 分段有 */
+  filename: z.string().max(1024).optional(),
+  /** 仅 file 分段有；缺省按 application/octet-stream */
+  contentType: z.string().max(256).optional(),
+});
+export type ApiMultipartPart = z.infer<typeof apiMultipartPartSchema>;
+
 export const apiExecuteRequestSchema = z.object({
   method: apiMethodSchema,
   url: z.string().min(1).max(8192),
   headers: z.array(apiKeyValueSchema).max(200),
   bodyType: apiBodyTypeSchema,
   body: z.string().max(4 * 1024 * 1024),
+  /**
+   * body 的编码。binary 类型时是 base64，其它情况是纯文本。
+   *
+   * 之所以要显式声明而不是让接收方猜：一段合法 base64 同时也是合法文本，
+   * 猜错的后果是把用户上传的文件当成字符串发出去。
+   */
+  bodyEncoding: z.enum(["text", "base64"]).default("text"),
+  /** multipart 的分段；其它 bodyType 为空。 */
+  parts: z.array(apiMultipartPartSchema).max(100).default([]),
   timeoutMs: z.number().int().min(1000).max(120_000),
 });
 export type ApiExecuteRequest = z.infer<typeof apiExecuteRequestSchema>;

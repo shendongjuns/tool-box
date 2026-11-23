@@ -2,6 +2,7 @@ import type {
   ApiClientDoc,
   ApiCollection,
   ApiEnvironment,
+  ApiFormField,
   ApiKeyValue,
   ApiMethod,
   ApiRequest,
@@ -41,7 +42,13 @@ export function createRequest(collectionId: string | null): ApiRequest {
     headers: [],
     bodyType: "none",
     body: "",
+    form: [],
   };
+}
+
+/** 空表单字段行。 */
+export function emptyFormField(): ApiFormField {
+  return { key: "", value: "", enabled: true, kind: "text" };
 }
 
 export function createEnvironment(name: string): ApiEnvironment {

@@ -65,6 +65,7 @@ function sampleDoc(): ApiClientDoc {
         headers: [],
         bodyType: "none",
         body: "",
+        form: [],
       },
     ],
     environments: [

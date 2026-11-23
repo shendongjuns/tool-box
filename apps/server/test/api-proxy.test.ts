@@ -38,6 +38,25 @@ beforeAll(async () => {
           `${req.method}|${req.headers["x-test"] ?? ""}|content-type=${req.headers["content-type"] ?? ""}|body=${url.search}`,
         );
         return;
+      case "/raw": {
+        /*
+         * 把 content-type 与原始正文（base64）原样回吐，供请求体形态的断言。
+         * 正文用 base64 而不是直接拼字符串：二进制请求体里有 0x00 和非法 UTF-8，
+         * 拼进 JSON 会坏掉。
+         */
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(
+            JSON.stringify({
+              contentType: req.headers["content-type"] ?? "",
+              bodyBase64: Buffer.concat(chunks).toString("base64"),
+            }),
+          );
+        });
+        return;
+      }
       case "/slow":
         setTimeout(() => {
           res.writeHead(200, { "content-type": "text/plain" });
@@ -98,9 +117,18 @@ function execute(patch: Partial<ApiExecuteRequest>): ApiExecuteRequest {
     headers: [],
     bodyType: "none",
     body: "",
+    bodyEncoding: "text",
+    parts: [],
     timeoutMs: 5000,
     ...patch,
   };
+}
+
+/** 打 /raw 拿到服务端真正收到的 content-type 与正文。 */
+async function capture(patch: Partial<ApiExecuteRequest>) {
+  const res = await executeOnce(execute({ url: `${base}/raw`, method: "POST", ...patch }));
+  const echoed = JSON.parse(res.body) as { contentType: string; bodyBase64: string };
+  return { ...echoed, body: Buffer.from(echoed.bodyBase64, "base64") };
 }
 
 function loadTest(patch: Partial<ApiLoadTestRequest>): ApiLoadTestRequest {
@@ -156,6 +184,108 @@ describe("executeOnce", () => {
       execute({ url: `${base}/echo`, method: "POST", bodyType: "text", body: "hi" }),
     );
     expect(text.body).toContain("text/plain");
+  });
+
+  it("xml 请求体带 application/xml，原文照发", async () => {
+    const sent = await capture({ bodyType: "xml", body: "<note><to>世界</to></note>" });
+    expect(sent.contentType).toBe("application/xml");
+    // 不重新序列化：用户贴的 SOAP 信封要一个字节不差
+    expect(sent.body.toString("utf8")).toBe("<note><to>世界</to></note>");
+  });
+
+  it("binary 请求体按 base64 解成原始字节", async () => {
+    const raw = Buffer.from([0x00, 0x01, 0xff, 0xfe, 0x10]);
+    const sent = await capture({
+      bodyType: "binary",
+      body: raw.toString("base64"),
+      bodyEncoding: "base64",
+    });
+    expect(sent.contentType).toBe("application/octet-stream");
+    expect(sent.body).toEqual(raw);
+  });
+
+  it("binary 的非法 base64 报可读错误，而不是发出乱码", async () => {
+    await expect(
+      executeOnce(
+        execute({
+          url: `${base}/raw`,
+          method: "POST",
+          bodyType: "binary",
+          body: "这不是base64!!!",
+        }),
+      ),
+    ).rejects.toThrow("不是合法的 base64");
+  });
+
+  it("multipart 里带文件：分段数与文件名都要在", async () => {
+    const fileBytes = Buffer.from("hello, file", "utf8");
+    const sent = await capture({
+      bodyType: "multipart",
+      body: "",
+      parts: [
+        { key: "note", kind: "text", value: "一段说明" },
+        {
+          key: "upload",
+          kind: "file",
+          value: fileBytes.toString("base64"),
+          filename: "报告.txt",
+          contentType: "text/plain",
+        },
+      ],
+    });
+
+    // content-type 必须带 boundary，且是 fetch 自动生成的
+    expect(sent.contentType).toMatch(/^multipart\/form-data; boundary=/);
+
+    const text = sent.body.toString("utf8");
+    // 两个分段 → 两行 Content-Disposition；少一个就说明某段被吞了
+    expect(text.match(/Content-Disposition: form-data/g)?.length).toBe(2);
+    expect(text).toContain('name="note"');
+    expect(text).toContain("一段说明");
+    expect(text).toContain('name="upload"');
+    // 文件名必须带上：少了它服务端只会看到一坨匿名字节
+    expect(text).toContain('filename="报告.txt"');
+    expect(text.toLowerCase()).toContain("content-type: text/plain");
+    // 正文里是原始字节，不是 base64 文本
+    expect(sent.body.includes(fileBytes)).toBe(true);
+    expect(text).not.toContain(fileBytes.toString("base64"));
+  });
+
+  it("multipart 的文件分段缺 content-type 时按 octet-stream", async () => {
+    const sent = await capture({
+      bodyType: "multipart",
+      body: "",
+      parts: [{ key: "blob", kind: "file", value: Buffer.from([0x00, 0xff]).toString("base64") }],
+    });
+    const text = sent.body.toString("utf8");
+    expect(text).toContain("application/octet-stream");
+    // 没给 filename 时用字段名兜底，不能变成无名的分段
+    expect(text).toContain('filename="blob"');
+  });
+
+  it("multipart 里用户手写的 content-type 不会盖掉 boundary", async () => {
+    const sent = await capture({
+      url: `${base}/raw`,
+      method: "POST",
+      bodyType: "multipart",
+      body: "",
+      headers: [{ key: "content-type", value: "multipart/form-data", enabled: true }],
+      parts: [{ key: "a", kind: "text", value: "1" }],
+    });
+    expect(sent.contentType).toMatch(/^multipart\/form-data; boundary=/);
+  });
+
+  it("multipart 的非法文件 base64 报可读错误", async () => {
+    await expect(
+      executeOnce(
+        execute({
+          url: `${base}/raw`,
+          method: "POST",
+          bodyType: "multipart",
+          parts: [{ key: "f", kind: "file", value: "@@nope@@", filename: "a.bin" }],
+        }),
+      ),
+    ).rejects.toThrow("不是合法的 base64");
   });
 
   it("停用的请求头不会被发出", async () => {

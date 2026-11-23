@@ -6,6 +6,7 @@ import type {
   ApiLoadTestRequest,
   ApiLoadTestResult,
   ApiLoadTestStartResponse,
+  ApiMultipartPart,
   ApiResponse,
 } from "@toolbox/contracts";
 
@@ -53,22 +54,40 @@ interface Outcome {
 }
 
 function errorText(error: unknown): string {
-  if (error instanceof Error) {
-    const cause = (error as { cause?: { code?: string } }).cause;
-    if (error.name === "TimeoutError" || error.name === "AbortError") return "请求超时";
-    if (cause?.code === "ECONNREFUSED") return "无法连接到服务器（连接被拒绝）";
-    if (cause?.code === "ENOTFOUND") return "域名解析失败";
-    if (cause?.code === "EHOSTUNREACH" || cause?.code === "ENETUNREACH") {
-      return "网络不可达（主机或网段不通）";
-    }
-    if (cause?.code === "CERT_HAS_EXPIRED" || cause?.code === "UNABLE_TO_VERIFY_LEAF_SIGNATURE") {
-      return "TLS 证书校验失败";
-    }
-    return `请求失败：${error.message}`;
-  }
-  return "请求失败";
-}
+  if (!(error instanceof Error)) return "请求失败";
 
+  if (error.name === "TimeoutError" || error.name === "AbortError") return "请求超时";
+
+  /*
+   * Node 的 fetch 把真正的原因放在 cause 里，外面永远是一句 fetch failed。
+   * 不往下挖的话，所有网络类失败都会显示成同一句话 —— 用户分不清
+   * 「地址写错了」「端口没开」「证书过期」。
+   */
+  const cause = (error as { cause?: { code?: string; message?: string } }).cause;
+  switch (cause?.code) {
+    case "ECONNREFUSED":
+      return "无法连接到服务器（连接被拒绝）";
+    case "ENOTFOUND":
+      return "域名解析失败";
+    case "EHOSTUNREACH":
+    case "ENETUNREACH":
+      return "网络不可达（主机或网段不通）";
+    case "ETIMEDOUT":
+      return "连接超时";
+    case "ECONNRESET":
+      return "连接被对方重置";
+    case "CERT_HAS_EXPIRED":
+    case "UNABLE_TO_VERIFY_LEAF_SIGNATURE":
+    case "DEPTH_ZERO_SELF_SIGNED_CERT":
+      return "TLS 证书校验失败";
+    default:
+      break;
+  }
+
+  // 有些失败没有 code（例如 fetch 规范禁止的端口，cause 是 bad port）
+  const detail = cause?.message && cause.message !== error.message ? cause.message : error.message;
+  return "请求失败：" + detail;
+}
 function buildHeaders(headers: ApiKeyValue[]): Headers {
   const result = new Headers();
   for (const header of headers) {
@@ -85,12 +104,49 @@ function buildHeaders(headers: ApiKeyValue[]): Headers {
   return result;
 }
 
+/**
+ * 解码请求体里的 base64。
+ *
+ * 不用 Buffer.from(body, "base64") 直接解：它对非法字符是「跳过」而不是报错，
+ * 用户把一段普通文本填进 binary，会得到一段安静的乱码，发出去才发现。
+ */
+function decodeBase64(raw: string, what: string): Buffer {
+  // 允许中间有换行（从文件里复制出来常常带），但字符集与长度必须合规
+  const trimmed = raw.replace(/\s+/g, "");
+  if (trimmed.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(trimmed)) {
+    throw new Error(`${what}不是合法的 base64`);
+  }
+  return Buffer.from(trimmed, "base64");
+}
+
+/**
+ * 把分段列表组装成 FormData。
+ *
+ * file 分段把 base64 解成字节，用 Blob 装起来并带上文件名 ——
+ * 少了 filename，服务端只会看到一坨匿名字节，没法当上传文件处理。
+ */
+function buildFormData(parts: ApiMultipartPart[]): FormData {
+  const form = new FormData();
+  parts.forEach((part, index) => {
+    if (part.kind === "file") {
+      const bytes = decodeBase64(part.value, `第 ${index + 1} 个文件分段`);
+      const type = part.contentType?.trim() || "application/octet-stream";
+      // Buffer 的底层类型是 ArrayBufferLike，Blob 要 ArrayBuffer —— 拷一份成 Uint8Array
+      form.append(part.key, new Blob([new Uint8Array(bytes)], { type }), part.filename || part.key);
+    } else {
+      form.append(part.key, part.value);
+    }
+  });
+  return form;
+}
+
 /** 只发用户写的头 —— 不带上浏览器的 cookie，避免「调试接口」顺带泄露会话。 */
 function buildBody(
   input: ApiExecuteRequest,
   method: string,
 ): {
-  body?: string;
+  // BodyInit 在本仓库的 lib/types 组合下不是全局名，从 RequestInit 里取
+  body?: NonNullable<RequestInit["body"]>;
   contentType?: string;
 } {
   if (method === "GET" || method === "HEAD") return {};
@@ -101,8 +157,30 @@ function buildBody(
       return { body: input.body, contentType: "application/x-www-form-urlencoded" };
     case "text":
       return { body: input.body, contentType: "text/plain; charset=utf-8" };
+    case "xml":
+      return { body: input.body, contentType: "application/xml" };
+    case "binary":
+      return {
+        body: decodeBase64(input.body, "请求体"),
+        contentType: "application/octet-stream",
+      };
+    case "multipart":
+      /*
+       * 这里故意不返回 contentType：multipart 的 content-type 必须带 boundary，
+       * 而 boundary 是 FormData 序列化时自己生成的 —— 手动设一个上去，
+       * boundary 就对不上，服务端解析必然失败。交给 fetch 自动带。
+       */
+      return { body: buildFormData(input.parts) };
     default:
       // json 是默认：即使内容不合法也原样发出去，让服务端告诉他错在哪
+      if (input.bodyEncoding === "base64") {
+        // bodyEncoding 是显式声明，哪怕 bodyType 写的是 json 也得按字节发，
+        // 否则一段合法 base64 会被当成字符串发出去
+        return {
+          body: decodeBase64(input.body, "请求体"),
+          contentType: "application/octet-stream",
+        };
+      }
       return { body: input.body, contentType: "application/json" };
   }
 }
@@ -194,7 +272,11 @@ export async function performRequest(input: ApiExecuteRequest): Promise<Outcome>
     const signal = AbortSignal.timeout(Math.min(Math.max(input.timeoutMs, 1000), 120_000));
     const { body, contentType } = buildBody(input, method);
     const headers = buildHeaders(input.headers);
-    if (body !== undefined && contentType && !headers.has("content-type")) {
+    if (input.bodyType === "multipart" && method !== "GET" && method !== "HEAD") {
+      // 用户手写的 content-type 会盖掉 fetch 自动生成的那个（含 boundary），
+      // 盖掉之后服务端就切不开正文了 —— multipart 一律以 boundary 为准
+      headers.delete("content-type");
+    } else if (body !== undefined && contentType && !headers.has("content-type")) {
       headers.set("content-type", contentType);
     }
 

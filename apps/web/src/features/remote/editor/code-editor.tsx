@@ -148,7 +148,7 @@ export function CodeEditor({ value, onChange, path, readOnly, className }: CodeE
         "min-h-0 flex-1 overflow-hidden rounded-md border border-border",
         // CodeMirror 的样式定制：字体、行高、主题色都走 CSS 变量
         "[&_.cm-editor]:h-full [&_.cm-editor]:outline-none",
-        "[&_.cm-scroller]:font-mono [&_.cm-scroller]:text-[13px] [&_.cm-scroller]:leading-relaxed",
+        "[&_.cm-scroller]:font-mono [&_.cm-scroller]:text-sm [&_.cm-scroller]:leading-relaxed",
         "[&_.cm-gutters]:border-r [&_.cm-gutters]:border-border [&_.cm-gutters]:bg-muted/40",
         "[&_.cm-activeLine]:bg-accent/40 [&_.cm-activeLineGutter]:bg-accent/40",
         "[&_.cm-selectionMatch]:bg-primary/20",

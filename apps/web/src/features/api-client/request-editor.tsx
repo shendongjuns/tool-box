@@ -1,8 +1,9 @@
 import * as React from "react";
-import { AlertTriangle, Loader2, Send, Trash2 } from "lucide-react";
+import { AlertTriangle, FileUp, Loader2, Plus, Send, Trash2, X } from "lucide-react";
 import type {
   ApiBodyType,
   ApiEnvironment,
+  ApiFormField,
   ApiKeyValue,
   ApiMethod,
   ApiRequest,
@@ -13,7 +14,14 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldHint, FieldLabel } from "@/components/ui/field";
 import { CodeEditor } from "@/features/remote/editor/code-editor";
 import { KeyValueEditor } from "./key-value-editor";
-import { buildHeaders, buildUrl, missingVars, methodTone } from "./doc-model";
+import { buildHeaders, buildUrl, emptyFormField, missingVars, methodTone } from "./doc-model";
+import {
+  clearPickedFile,
+  getPickedFile,
+  setPickedFile,
+  useFilePicker,
+  type PickedFile,
+} from "./file-store";
 
 /*
  * 请求编辑区。
@@ -30,9 +38,19 @@ const METHODS: ApiMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "
 const BODY_TYPES: { value: ApiBodyType; label: string }[] = [
   { value: "none", label: "无" },
   { value: "json", label: "JSON" },
+  { value: "xml", label: "XML" },
   { value: "text", label: "文本" },
   { value: "form", label: "表单" },
+  { value: "multipart", label: "表单（含文件）" },
+  { value: "binary", label: "二进制" },
 ];
+
+/** 各类型请求体的提示文案。 */
+const BODY_PLACEHOLDER: Partial<Record<ApiBodyType, string>> = {
+  text: "任意文本内容，支持 {{变量}}",
+  form: "a=1&b=2",
+  xml: '<?xml version="1.0" encoding="UTF-8"?>',
+};
 
 type TabKey = "params" | "headers" | "body" | "env";
 
@@ -48,7 +66,6 @@ export function RequestEditor({
   environments,
   activeEnvironmentId,
   sending,
-  saveLabel,
   onChange,
   onSelectEnvironment,
   onCreateEnvironment,
@@ -60,8 +77,6 @@ export function RequestEditor({
   environments: ApiEnvironment[];
   activeEnvironmentId: string | null;
   sending: boolean;
-  /** 右上角的保存状态文案（保存中 / 已保存），传空串则不显示。 */
-  saveLabel: string;
   onChange: (patch: Partial<ApiRequest>) => void;
   onSelectEnvironment: (id: string | null) => void;
   onCreateEnvironment: (name: string) => void;
@@ -102,6 +117,8 @@ export function RequestEditor({
   const finalUrl = buildUrl(request, vars);
   const headerCount = buildHeaders(request, vars).filter((row) => row.enabled).length;
   const paramCount = request.query.filter((row) => row.enabled && row.key.trim()).length;
+  const fileCount = request.form.filter((row) => row.enabled && row.kind === "file").length;
+  const bodyCount = request.bodyType === "multipart" ? fileCount : request.body ? 1 : 0;
 
   const canSend = request.url.trim().length > 0 && !sending;
 
@@ -109,7 +126,7 @@ export function RequestEditor({
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 请求名 + 方法 + 地址 + 发送 */}
       <div className="shrink-0 border-b border-border px-3 py-2">
-        <div className="mb-1.5 flex items-center gap-2">
+        <div className="mb-2 flex items-center gap-2">
           <input
             value={request.name}
             onChange={(event) => onChange({ name: event.target.value })}
@@ -117,17 +134,14 @@ export function RequestEditor({
             placeholder="请求名称"
             aria-label="请求名称"
           />
-          {saveLabel && (
-            <span className="shrink-0 text-[11px] text-muted-foreground">{saveLabel}</span>
-          )}
         </div>
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <select
             value={request.method}
             onChange={(event) => onChange({ method: event.target.value as ApiMethod })}
             aria-label="请求方法"
             className={cn(
-              "h-9 shrink-0 rounded-lg border border-input bg-[var(--card)] px-1.5 font-mono text-xs font-medium outline-none focus:border-[var(--primary)]",
+              "h-9 shrink-0 rounded-lg border border-input bg-[var(--card)] px-2 font-mono text-sm font-medium outline-none focus:border-[var(--primary)]",
               methodTone(request.method),
             )}
           >
@@ -149,17 +163,17 @@ export function RequestEditor({
             placeholder="https://api.example.com/users"
             aria-label="请求地址"
             spellCheck={false}
-            className="h-9 min-w-0 flex-1 font-mono text-xs"
+            className="h-9 min-w-0 flex-1 font-mono text-sm"
           />
-          <Button size="sm" onClick={onSend} disabled={!canSend} className="h-9 shrink-0">
+          <Button onClick={onSend} disabled={!canSend} className="shrink-0">
             {sending ? (
               <>
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" />
                 发送中
               </>
             ) : (
               <>
-                <Send className="h-3.5 w-3.5" />
+                <Send className="h-4 w-4" />
                 发送
               </>
             )}
@@ -167,13 +181,13 @@ export function RequestEditor({
         </div>
         {/* 拼好之后的真实地址：变量替换、参数拼接都发生在这一步 */}
         {finalUrl && finalUrl !== request.url.trim() && (
-          <p className="mt-1 truncate font-mono text-[11px] text-muted-foreground" title={finalUrl}>
+          <p className="mt-1.5 truncate font-mono text-sm text-muted-foreground" title={finalUrl}>
             → {finalUrl}
           </p>
         )}
         {missing.length > 0 && (
-          <p className="mt-1 flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400">
-            <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
+          <p className="mt-1.5 flex items-start gap-1.5 text-sm text-amber-600 dark:text-amber-400">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
             <span>当前环境没有这些变量：{missing.join("、")} —— 它们会原样发出去。</span>
           </p>
         )}
@@ -183,7 +197,13 @@ export function RequestEditor({
       <div className="flex shrink-0 items-center gap-0.5 border-b border-border px-2">
         {TABS.map((item) => {
           const badge =
-            item.key === "params" ? paramCount : item.key === "headers" ? headerCount : 0;
+            item.key === "params"
+              ? paramCount
+              : item.key === "headers"
+                ? headerCount
+                : item.key === "body"
+                  ? bodyCount
+                  : 0;
           const active = tab === item.key;
           return (
             <button
@@ -193,7 +213,7 @@ export function RequestEditor({
               aria-selected={active}
               role="tab"
               className={cn(
-                "relative px-2.5 py-2 text-xs transition-colors",
+                "relative px-3 py-2 text-sm transition-colors",
                 active
                   ? "font-medium text-foreground"
                   : "text-muted-foreground hover:text-foreground",
@@ -201,12 +221,12 @@ export function RequestEditor({
             >
               {item.label}
               {badge > 0 && (
-                <span className="ml-1 rounded-full bg-muted px-1 text-[10px] text-muted-foreground">
+                <span className="ml-1 rounded-full bg-muted px-1.5 text-xs text-muted-foreground">
                   {badge}
                 </span>
               )}
               {active && (
-                <span className="absolute inset-x-1.5 -bottom-px h-0.5 rounded-full bg-[var(--primary)]" />
+                <span className="absolute inset-x-2 -bottom-px h-0.5 rounded-full bg-[var(--primary)]" />
               )}
             </button>
           );
@@ -216,39 +236,43 @@ export function RequestEditor({
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3">
         {tab === "params" && (
           <div className="space-y-2">
-            <FieldLabel>查询参数</FieldLabel>
+            <FieldLabel className="text-sm">查询参数</FieldLabel>
             <KeyValueEditor
               rows={request.query}
               onChange={(query: ApiKeyValue[]) => onChange({ query })}
               keyPlaceholder="参数名"
               valuePlaceholder="参数值，支持 {{变量}}"
             />
-            <FieldHint>这里填的会拼到地址后面，不用手动改 URL 里的 ? 与 &amp;。</FieldHint>
+            <FieldHint className="text-sm">
+              这里填的会拼到地址后面，不用手动改 URL 里的 ? 与 &amp;。
+            </FieldHint>
           </div>
         )}
 
         {tab === "headers" && (
           <div className="space-y-2">
-            <FieldLabel>请求头</FieldLabel>
+            <FieldLabel className="text-sm">请求头</FieldLabel>
             <KeyValueEditor
               rows={request.headers}
               onChange={(headers: ApiKeyValue[]) => onChange({ headers })}
               keyPlaceholder="Authorization"
               valuePlaceholder="Bearer {{token}}"
             />
-            <FieldHint>Content-Type 会按请求体类型自动补；这里再写一遍就按你写的发。</FieldHint>
+            <FieldHint className="text-sm">
+              Content-Type 会按请求体类型自动补；这里再写一遍就按你写的发。
+            </FieldHint>
           </div>
         )}
 
         {tab === "body" && (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
             <div className="flex items-center gap-2">
-              <FieldLabel>请求体</FieldLabel>
+              <FieldLabel className="text-sm">请求体</FieldLabel>
               <select
                 value={request.bodyType}
                 onChange={(event) => onChange({ bodyType: event.target.value as ApiBodyType })}
                 aria-label="请求体类型"
-                className="ml-auto h-7 rounded-md border border-input bg-[var(--card)] px-1.5 text-xs outline-none focus:border-[var(--primary)]"
+                className="ml-auto h-9 rounded-md border border-input bg-[var(--card)] px-2.5 text-sm outline-none focus:border-[var(--primary)]"
               >
                 {BODY_TYPES.map((item) => (
                   <option key={item.value} value={item.value}>
@@ -258,27 +282,7 @@ export function RequestEditor({
               </select>
             </div>
 
-            {request.bodyType === "none" ? (
-              <p className="py-8 text-center text-xs text-muted-foreground">这个请求不带请求体。</p>
-            ) : request.bodyType === "json" ? (
-              <CodeEditor
-                value={request.body}
-                onChange={(body) => onChange({ body })}
-                path="request-body.json"
-                className="min-h-[10rem]"
-              />
-            ) : (
-              <textarea
-                value={request.body}
-                onChange={(event) => onChange({ body: event.target.value })}
-                placeholder={
-                  request.bodyType === "form" ? "a=1&b=2" : "任意文本内容，支持 {{变量}}"
-                }
-                aria-label="请求体内容"
-                spellCheck={false}
-                className="min-h-[10rem] w-full flex-1 resize-none rounded-md border border-border bg-[var(--card)] p-2 font-mono text-xs outline-none focus:border-[var(--primary)]"
-              />
-            )}
+            <BodyEditor request={request} onChange={onChange} />
           </div>
         )}
 
@@ -293,6 +297,296 @@ export function RequestEditor({
           />
         )}
       </div>
+    </div>
+  );
+}
+
+/* ---------------- 请求体 ---------------- */
+
+function BodyEditor({
+  request,
+  onChange,
+}: {
+  request: ApiRequest;
+  onChange: (patch: Partial<ApiRequest>) => void;
+}) {
+  switch (request.bodyType) {
+    case "none":
+      return <p className="py-8 text-center text-sm text-muted-foreground">这个请求不带请求体。</p>;
+
+    case "json":
+      return (
+        <CodeEditor
+          value={request.body}
+          onChange={(body) => onChange({ body })}
+          path="request-body.json"
+          className="min-h-[10rem]"
+        />
+      );
+
+    case "xml":
+      return (
+        <CodeEditor
+          value={request.body}
+          onChange={(body) => onChange({ body })}
+          path="request-body.xml"
+          className="min-h-[10rem]"
+        />
+      );
+
+    case "multipart":
+      return <MultipartEditor request={request} onChange={onChange} />;
+
+    case "binary":
+      return <BinaryEditor request={request} onChange={onChange} />;
+
+    default:
+      return (
+        <textarea
+          value={request.body}
+          onChange={(event) => onChange({ body: event.target.value })}
+          placeholder={BODY_PLACEHOLDER[request.bodyType] ?? "任意文本内容，支持 {{变量}}"}
+          aria-label="请求体内容"
+          spellCheck={false}
+          className="min-h-[10rem] w-full flex-1 resize-none rounded-md border border-border bg-[var(--card)] p-2 font-mono text-sm outline-none focus:border-[var(--primary)]"
+        />
+      );
+  }
+}
+
+/** 表单（含文件）。文本字段的值直接写进请求；文件字段只记名字，发送时才读内容。 */
+function MultipartEditor({
+  request,
+  onChange,
+}: {
+  request: ApiRequest;
+  onChange: (patch: Partial<ApiRequest>) => void;
+}) {
+  const rows = request.form;
+  const update = (index: number, patch: Partial<ApiFormField>) => {
+    onChange({ form: rows.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
+  };
+  const remove = (index: number) => {
+    onChange({ form: rows.filter((_, i) => i !== index) });
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      {rows.length === 0 && (
+        <p className="py-6 text-center text-sm text-muted-foreground">
+          还没有字段。下面加一行，选「文件」就能带附件。
+        </p>
+      )}
+      {rows.map((row, index) => (
+        <div key={index} className="flex items-center gap-2">
+          <input
+            type="checkbox"
+            checked={row.enabled}
+            onChange={(event) => update(index, { enabled: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-[var(--primary)]"
+            aria-label={"启用第 " + String(index + 1) + " 项"}
+          />
+          <Input
+            value={row.key}
+            onChange={(event) => update(index, { key: event.target.value })}
+            placeholder="字段名"
+            className="h-9 flex-1 font-mono text-sm"
+            aria-label={"第 " + String(index + 1) + " 项字段名"}
+          />
+          <select
+            value={row.kind}
+            onChange={(event) => update(index, { kind: event.target.value as "text" | "file" })}
+            aria-label={"第 " + String(index + 1) + " 项类型"}
+            className="h-9 shrink-0 rounded-md border border-input bg-[var(--card)] px-1.5 text-sm outline-none focus:border-[var(--primary)]"
+          >
+            <option value="text">文本</option>
+            <option value="file">文件</option>
+          </select>
+          {row.kind === "file" ? (
+            <FileFieldCell
+              requestId={request.id}
+              fieldKey={row.key}
+              field={row}
+              update={update}
+              index={index}
+            />
+          ) : (
+            <Input
+              value={row.value}
+              onChange={(event) => update(index, { value: event.target.value })}
+              placeholder="值，支持 {{变量}}"
+              className="h-9 flex-[2] font-mono text-sm"
+              aria-label={"第 " + String(index + 1) + " 项的值"}
+            />
+          )}
+          <button
+            type="button"
+            onClick={() => remove(index)}
+            className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
+            aria-label={"删除第 " + String(index + 1) + " 项"}
+          >
+            <Trash2 className="h-4 w-4" />
+          </button>
+        </div>
+      ))}
+      <div className="flex items-center gap-2 pt-0.5">
+        <Button variant="outline" onClick={() => onChange({ form: [...rows, emptyFormField()] })}>
+          <Plus className="h-3.5 w-3.5" />
+          添加字段
+        </Button>
+        <FieldHint className="text-sm">文件只在本次会话里有效，重启后需要重新选择。</FieldHint>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 文件字段。
+ *
+ * 文档里只存文件名；真正选中的 File 放在 file-store 里（内存），
+ * 发送时再读成 base64。这样保存工作区不会拖着几 MB 的文件跑。
+ */
+function FileFieldCell({
+  requestId,
+  fieldKey,
+  field,
+  update,
+  index,
+}: {
+  requestId: string;
+  fieldKey: string;
+  field: ApiFormField;
+  update: (index: number, patch: Partial<ApiFormField>) => void;
+  index: number;
+}) {
+  // 订阅一下存储，让「重启后失效」这件事在界面上有反馈
+  const [, force] = React.useState(0);
+  const picked: PickedFile | null = getPickedFile(requestId, fieldKey);
+  const { open, input } = useFilePicker((file) => {
+    setPickedFile(requestId, fieldKey, file);
+    update(index, { value: file.name });
+    force((n) => n + 1);
+  });
+
+  return (
+    <div className="flex flex-[2] items-center gap-1.5">
+      <Button variant="outline" onClick={open} className="shrink-0">
+        <FileUp className="h-3.5 w-3.5" />
+        选择文件
+      </Button>
+      <span
+        className={cn(
+          "min-w-0 flex-1 truncate text-sm",
+          picked ? "text-foreground" : "text-muted-foreground",
+        )}
+        title={field.value || "未选择文件"}
+      >
+        {field.value || "未选择文件"}
+      </span>
+      {field.value && (
+        <button
+          type="button"
+          onClick={() => {
+            clearPickedFile(requestId, fieldKey);
+            update(index, { value: "" });
+            force((n) => n + 1);
+          }}
+          className="shrink-0 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-destructive"
+          aria-label="清除已选文件"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+      {input}
+    </div>
+  );
+}
+
+/**
+ * 二进制请求体。
+ *
+ * 选中的文件内容以 base64 存进 request.body（契约上限 2MB），
+ * 发送时带上 bodyEncoding: "base64"。超限直接拒绝，不静默截断 ——
+ * 半个文件发出去比报错更难查。
+ */
+const MAX_BINARY_BYTES = 2 * 1024 * 1024;
+
+function BinaryEditor({
+  request,
+  onChange,
+}: {
+  request: ApiRequest;
+  onChange: (patch: Partial<ApiRequest>) => void;
+}) {
+  const [error, setError] = React.useState<string | null>(null);
+  const [size, setSize] = React.useState<number | null>(null);
+
+  const { open, input } = useFilePicker((file) => {
+    if (file.size > MAX_BINARY_BYTES) {
+      setError(
+        "文件有 " +
+          (file.size / 1024 / 1024).toFixed(2) +
+          " MB，超过 2 MB 上限。换个小文件，或者改用表单上传。",
+      );
+      return;
+    }
+    setError(null);
+    setSize(file.size);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result !== "string") {
+        setError("读取文件失败");
+        return;
+      }
+      const comma = result.indexOf(",");
+      onChange({ body: comma >= 0 ? result.slice(comma + 1) : result });
+    };
+    reader.onerror = () => setError("读取文件失败");
+    reader.readAsDataURL(file);
+  });
+
+  // 估算已存内容的大小（base64 是 4/3 膨胀）
+  const storedBytes = request.body ? Math.floor((request.body.length * 3) / 4) : 0;
+  const shownBytes = size ?? storedBytes;
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex items-center gap-2">
+        <Button variant="outline" onClick={open}>
+          <FileUp className="h-4 w-4" />
+          选择文件
+        </Button>
+        {request.body && (
+          <Button
+            variant="ghost"
+            onClick={() => {
+              onChange({ body: "" });
+              setSize(null);
+              setError(null);
+            }}
+            className="text-muted-foreground hover:text-destructive"
+          >
+            <Trash2 className="h-4 w-4" />
+            清空
+          </Button>
+        )}
+        <span className="text-sm text-muted-foreground">
+          {shownBytes > 0 ? "已载入 " + (shownBytes / 1024).toFixed(1) + " KB" : "尚未选择文件"}
+        </span>
+      </div>
+      {error ? (
+        <p className="flex items-start gap-1.5 text-sm text-destructive">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>{error}</span>
+        </p>
+      ) : (
+        <FieldHint className="text-sm">
+          文件内容以 base64 存进工作区，发送时按 application/octet-stream 原样发出。 超过 2 MB
+          的文件请改用「表单（含文件）」——它不会把内容写进文档。
+        </FieldHint>
+      )}
+      {input}
     </div>
   );
 }
@@ -319,13 +613,13 @@ function EnvironmentTab({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <Field>
-        <FieldLabel>当前环境</FieldLabel>
-        <div className="flex items-center gap-1.5">
+        <FieldLabel className="text-sm">当前环境</FieldLabel>
+        <div className="flex items-center gap-2">
           <select
             value={activeEnvironmentId ?? ""}
             onChange={(event) => onSelect(event.target.value || null)}
             aria-label="当前环境"
-            className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-[var(--card)] px-2 text-xs outline-none focus:border-[var(--primary)]"
+            className="h-9 min-w-0 flex-1 rounded-lg border border-input bg-[var(--card)] px-2 text-sm outline-none focus:border-[var(--primary)]"
           >
             <option value="">（不使用环境）</option>
             {environments.map((item) => (
@@ -336,18 +630,18 @@ function EnvironmentTab({
           </select>
           {active && (
             <Button
-              size="sm"
+              size="icon"
               variant="ghost"
               onClick={() => onDelete(active.id)}
               aria-label={"删除环境 " + active.name}
               title="删除这个环境"
-              className="h-9 shrink-0 px-2 text-muted-foreground hover:text-destructive"
+              className="shrink-0 text-muted-foreground hover:text-destructive"
             >
-              <Trash2 className="h-3.5 w-3.5" />
+              <Trash2 className="h-4 w-4" />
             </Button>
           )}
         </div>
-        <FieldHint>
+        <FieldHint className="text-sm">
           变量写成 <code className="font-mono">{"{{名字}}"}</code>
           ，地址、请求头、请求体里都能用。
         </FieldHint>
@@ -355,7 +649,7 @@ function EnvironmentTab({
 
       {active ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2">
-          <FieldLabel>{active.name} 的变量</FieldLabel>
+          <FieldLabel className="text-sm">{active.name} 的变量</FieldLabel>
           <KeyValueEditor
             rows={active.variables}
             onChange={(variables) => onChange({ ...active, variables })}
@@ -365,17 +659,18 @@ function EnvironmentTab({
         </div>
       ) : (
         <div className="space-y-2">
-          <FieldHint>还没有选择环境。可以新建一个，把常用的地址前缀、令牌放进去。</FieldHint>
-          <div className="flex items-center gap-1.5">
+          <FieldHint className="text-sm">
+            还没有选择环境。可以新建一个，把常用的地址前缀、令牌放进去。
+          </FieldHint>
+          <div className="flex items-center gap-2">
             <Input
               value={newName}
               onChange={(event) => setNewName(event.target.value)}
               placeholder="环境名，例如「本地」「预发」"
               aria-label="新环境名称"
-              className="h-8 text-xs"
+              className="h-9 text-sm"
             />
             <Button
-              size="sm"
               variant="outline"
               disabled={!newName.trim()}
               onClick={() => {
@@ -385,7 +680,7 @@ function EnvironmentTab({
                 // id 由页面生成并写进文档，这里只递名字
                 onCreate(name);
               }}
-              className="h-8 shrink-0"
+              className="shrink-0"
             >
               新建
             </Button>

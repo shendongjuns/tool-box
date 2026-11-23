@@ -5,8 +5,22 @@ import {
   type ApiExecuteRequest,
   type ApiLoadTestRequest,
 } from "@toolbox/contracts";
-import { badRequest, notFound, unauthorized } from "../plugins/errors.js";
+import { ApiError, badRequest, notFound, unauthorized } from "../plugins/errors.js";
 import { executeOnce, getLoadTestJob, runLoadTest, startLoadTestJob } from "../api-proxy.js";
+
+/**
+ * 把「目标站点那一侧」的失败翻译成用户能看见的 400。
+ *
+ * performRequest / runLoadTest 里抛的都是普通 Error：地址写错、base64 不合法、
+ * 站点连不上、证书过期 —— 这些是用户请求本身没发成，不是服务端出了故障。
+ * 交给全局错误处理器会被当成未知异常折成 500「服务器内部错误」，
+ * 真正的原因（「只支持 http 与 https 地址」「无法连接到服务器」）就丢了。
+ */
+function asProxyError(error: unknown): never {
+  if (error instanceof ApiError) throw error;
+  const message = error instanceof Error ? error.message : String(error);
+  throw badRequest("PROXY_FAILED", message);
+}
 
 /**
  * 网页端的代发接口。
@@ -18,7 +32,11 @@ export async function registerApiProxyRoutes(app: FastifyInstance): Promise<void
   app.post("/api/api-client/execute", { preHandler: app.requireAuth }, async (request) => {
     if (!request.auth) throw unauthorized();
     const body = apiExecuteRequestSchema.parse(request.body) as ApiExecuteRequest;
-    return executeOnce(body);
+    try {
+      return await executeOnce(body);
+    } catch (error) {
+      asProxyError(error);
+    }
   });
 
   /**
@@ -33,7 +51,11 @@ export async function registerApiProxyRoutes(app: FastifyInstance): Promise<void
   app.post("/api/api-client/load-test", { preHandler: app.requireAuth }, async (request) => {
     if (!request.auth) throw unauthorized();
     const body = apiLoadTestRequestSchema.parse(request.body) as ApiLoadTestRequest;
-    return runLoadTest(body);
+    try {
+      return await runLoadTest(body);
+    } catch (error) {
+      asProxyError(error);
+    }
   });
 
   /**
@@ -45,7 +67,11 @@ export async function registerApiProxyRoutes(app: FastifyInstance): Promise<void
   app.post("/api/api-client/load-test/start", { preHandler: app.requireAuth }, async (request) => {
     if (!request.auth) throw unauthorized();
     const body = apiLoadTestRequestSchema.parse(request.body) as ApiLoadTestRequest;
-    return startLoadTestJob(body);
+    try {
+      return startLoadTestJob(body);
+    } catch (error) {
+      asProxyError(error);
+    }
   });
 
   /** 取一轮压测的进度与结果。 */

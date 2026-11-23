@@ -57,7 +57,7 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* 概要条 */}
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2 text-xs">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border px-3 py-2 text-sm">
         <span className={cn("font-mono text-sm font-semibold", statusTone(response.status))}>
           {response.status} {response.statusText}
         </span>
@@ -67,7 +67,7 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
           <span className="text-muted-foreground">跳转 {response.redirects} 次</span>
         )}
         {response.truncated && <Badge variant="warning">已截断</Badge>}
-        <span className="ml-auto flex items-center gap-1">
+        <span className="ml-auto flex items-center gap-1 text-sm">
           <TabButton active={tab === "body"} onClick={() => setTab("body")}>
             响应体
           </TabButton>
@@ -79,7 +79,7 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
 
       {tab === "body" ? (
         <>
-          <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-xs">
+          <div className="flex items-center gap-2 border-b border-border px-3 py-1.5 text-sm">
             {prettyAvailable && !isBinary && (
               <>
                 <TabButton active={pretty} onClick={() => setPretty(true)}>
@@ -96,9 +96,9 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
             <button
               type="button"
               onClick={() => void copy()}
-              className="ml-auto flex items-center gap-1 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="ml-auto flex items-center gap-1.5 rounded-md px-2 py-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
+              {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
               {copied ? "已复制" : "复制"}
             </button>
           </div>
@@ -118,7 +118,7 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
         </>
       ) : (
         <div className="min-h-0 flex-1 overflow-y-auto p-3">
-          <table className="w-full text-xs">
+          <table className="w-full text-sm">
             <tbody>
               {response.headers.map((header, index) => (
                 <tr key={index} className="border-b border-border/60 last:border-0">
@@ -134,7 +134,7 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
       )}
 
       {response.finalUrl && (
-        <div className="truncate border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
+        <div className="truncate border-t border-border px-3 py-1.5 text-sm text-muted-foreground">
           {response.finalUrl}
         </div>
       )}
@@ -156,7 +156,7 @@ function TabButton({
       type="button"
       onClick={onClick}
       className={cn(
-        "rounded-md px-2 py-1 transition-colors",
+        "rounded-md px-2.5 py-1 transition-colors",
         active
           ? "bg-accent font-medium text-foreground"
           : "text-muted-foreground hover:text-foreground",

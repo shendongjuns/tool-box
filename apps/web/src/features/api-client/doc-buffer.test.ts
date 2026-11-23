@@ -60,6 +60,7 @@ function seededDoc(): ApiClientDoc {
         headers: [],
         bodyType: "none",
         body: "",
+        form: [],
       },
     ],
   };
