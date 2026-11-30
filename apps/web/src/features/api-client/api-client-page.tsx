@@ -29,7 +29,7 @@ import { RequestEditor } from "./request-editor";
 import { ResponsePanel } from "./response-panel";
 import { useApiClientDoc } from "./doc-store";
 import { loadTest, requestOnce } from "./transport";
-import { clearFilesOf, getPickedFile, readFileAsBase64 } from "./file-store";
+import { clearFilesOf, getPickedFile, readFileAsBase64, setPickedFile } from "./file-store";
 import { importOpenApi } from "./openapi-import";
 import {
   buildHeaders,
@@ -91,6 +91,8 @@ export function ApiClientPage() {
     | { kind: "request"; request: ApiRequest }
     | null
   >(null);
+  /** 待确认删除的环境（单独一个弹窗，环境删了变量也跟着没）。 */
+  const [pendingEnvDelete, setPendingEnvDelete] = React.useState<ApiEnvironment | null>(null);
 
   const [importOpen, setImportOpen] = React.useState(false);
 
@@ -149,6 +151,9 @@ export function ApiClientPage() {
     setSelectedId(request.id);
     setRenamingId(request.id);
     setTab("request");
+    // 新请求没有响应；不清掉会把它上一个请求的响应误显示出来
+    setResponse(null);
+    setRequestError(null);
   };
 
   /** 就地改名收尾：树上提交过来的就是改好名字的整条，直接替换。 */
@@ -208,8 +213,17 @@ export function ApiClientPage() {
       name: request.name + " 副本",
       form: request.form.map((row) => ({ ...row })),
     };
+    // 文件是按 requestId + 字段名暂存的，副本得把文件也复制过去，
+    // 否则打开副本看到文件名、发送时却报「没有已选择的文件」。
+    for (const row of copy.form) {
+      if (row.kind !== "file") continue;
+      const picked = getPickedFile(request.id, row.key);
+      if (picked) setPickedFile(copy.id, row.key, picked.file);
+    }
     commit((current) => ({ ...current, requests: [...current.requests, copy] }));
     setSelectedId(copy.id);
+    setResponse(null);
+    setRequestError(null);
   };
 
   const patchRequest = (request: ApiRequest) => {
@@ -267,7 +281,13 @@ export function ApiClientPage() {
         if (!row.enabled || !row.key.trim()) continue;
         if (row.kind === "file") {
           const picked = getPickedFile(request.id, row.key);
-          if (!picked) continue;
+          if (!picked) {
+            // 文件只存在内存里，重启或改名后可能找不着。
+            // 这里必须明说，否则用户以为传了文件，实际服务端什么都没收到。
+            throw new Error(
+              "文件字段「" + row.key.trim() + "」没有已选择的文件，请重新选择后再发送",
+            );
+          }
           parts.push({
             key: row.key.trim(),
             kind: "file",
@@ -301,7 +321,15 @@ export function ApiClientPage() {
 
   const send = async () => {
     if (!selected || sending) return;
-    const payload = await buildPayload(selected);
+    let payload;
+    try {
+      payload = await buildPayload(selected);
+    } catch (error) {
+      // buildPayload 读文件时可能失败（例如表单文件在重启后失效）
+      setResponse(null);
+      setRequestError(describeError(error));
+      return;
+    }
     if (!payload.url.trim()) return;
 
     const texts = [
@@ -330,7 +358,13 @@ export function ApiClientPage() {
 
   const startLoadTest = async () => {
     if (!selected || loadRunning) return;
-    const payload = await buildPayload(selected);
+    let payload;
+    try {
+      payload = await buildPayload(selected);
+    } catch (error) {
+      setLoadError(describeError(error));
+      return;
+    }
     if (!payload.url.trim()) {
       setLoadError("先填一个能请求的地址。");
       return;
@@ -363,6 +397,10 @@ export function ApiClientPage() {
 
   /** 导入：解析出来的集合 / 请求 / 环境整体并进当前文档。 */
   const applyImport = (result: ReturnType<typeof importOpenApi>) => {
+    let importedCount = 0;
+    let truncated = false;
+    let duplicateCount = 0;
+    let firstImportedId: string | null = null;
     commit((current) => {
       /*
        * 同名集合合并，而不是每次都新建一个。
@@ -380,33 +418,78 @@ export function ApiClientPage() {
         }
       }
 
-      const requests = [
-        ...current.requests,
-        ...result.requests.map((request) => ({
+      /*
+       * 同一份文档重复导入不该长出两排一模一样的请求。
+       * 用「方法 + 地址 + 名字」判重，这是接口本身最稳定的身份。
+       */
+      const seen = new Set(
+        current.requests.map(
+          (request) => request.method + "\n" + request.url + "\n" + request.name,
+        ),
+      );
+      const incoming: ApiRequest[] = [];
+      for (const request of result.requests) {
+        const mapped: ApiRequest = {
           ...request,
           collectionId: request.collectionId ? (idByTag.get(request.collectionId) ?? null) : null,
-        })),
-      ].slice(0, 2000);
-
-      // 环境只补不覆盖：导入不该动用户已经调好的变量
-      const environments = [...current.environments];
-      for (const incoming of result.environments) {
-        if (!environments.some((item) => item.name === incoming.name)) {
-          environments.push(incoming);
+        };
+        const signature = mapped.method + "\n" + mapped.url + "\n" + mapped.name;
+        if (seen.has(signature)) {
+          duplicateCount += 1;
+          continue;
         }
+        seen.add(signature);
+        incoming.push(mapped);
+        if (firstImportedId === null) firstImportedId = mapped.id;
       }
 
-      return { ...current, collections, requests, environments };
+      // 只截新增的部分：原来就有的请求一条都不能因为导入而消失。
+      const room = Math.max(0, 2000 - current.requests.length);
+      importedCount = Math.min(incoming.length, room);
+      truncated = incoming.length > room;
+      const requests = [...current.requests, ...incoming.slice(0, room)];
+
+      // 环境按名字合并：同名时把 baseUrl 更新成新文档的，否则二次导入
+      // 会生成一批指向新地址的请求，却仍用第一次导入的 baseUrl。
+      const environments = [...current.environments];
+      for (const incomingEnv of result.environments) {
+        const index = environments.findIndex((item) => item.name === incomingEnv.name);
+        if (index < 0) {
+          environments.push(incomingEnv);
+          continue;
+        }
+        const merged = { ...environments[index]! };
+        for (const variable of incomingEnv.variables) {
+          const at = merged.variables.findIndex((item) => item.key === variable.key);
+          if (at >= 0) merged.variables[at] = { ...merged.variables[at]!, ...variable };
+          else merged.variables.push(variable);
+        }
+        environments[index] = merged;
+      }
+      const activeEnvironmentId =
+        environments.find((item) => item.name === result.environments[0]?.name)?.id ??
+        current.activeEnvironmentId;
+
+      return { ...current, collections, requests, environments, activeEnvironmentId };
     });
 
-    if (result.requests.length > 0) setSelectedId(result.requests[0]!.id);
+    if (importedCount > 0 && firstImportedId) {
+      // 选中第一条真正导入的新请求，而不是恰好是重复项的那条。
+      setSelectedId(firstImportedId);
+    }
     setTab("request");
+    setResponse(null);
+    setRequestError(null);
+    const extra: string[] = [];
+    if (duplicateCount > 0) extra.push("跳过 " + String(duplicateCount) + " 个重复接口");
+    if (truncated) extra.push("工作区已满 2000 条，超出的接口没有导入");
     toast.success(
       "已导入 " +
-        String(result.requests.length) +
+        String(importedCount) +
         " 个接口，分到 " +
         String(result.collections.length) +
-        " 个集合",
+        " 个集合" +
+        (extra.length > 0 ? "（" + extra.join("，") + "）" : ""),
     );
     for (const warning of result.warnings.slice(0, 3)) toast.warning(warning);
   };
@@ -423,6 +506,10 @@ export function ApiClientPage() {
             onSelect={(id) => {
               setSelectedId(id);
               setTab("request");
+              // 每个请求的响应互不相关：切换时清空，避免把上一个请求的响应
+              // 错当成当前请求的结果（尤其是错误提示，看一眼就误导半天）。
+              setResponse(null);
+              setRequestError(null);
             }}
             onStartRename={setRenamingId}
             onCreateCollection={addCollection}
@@ -465,12 +552,29 @@ export function ApiClientPage() {
             </Centered>
           ) : (
             <>
-              <div className="flex shrink-0 items-center gap-0.5 border-b border-border px-2 py-1">
-                <TabButton active={tab === "request"} onClick={() => setTab("request")}>
+              <div
+                role="tablist"
+                aria-label="工作区视图"
+                className="flex shrink-0 items-center gap-0.5 border-b border-border px-2 py-1"
+                onKeyDown={(event) => {
+                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                  event.preventDefault();
+                  setTab(tab === "request" ? "load" : "request");
+                }}
+              >
+                <TabButton
+                  active={tab === "request"}
+                  tabIndex={tab === "request" ? 0 : -1}
+                  onClick={() => setTab("request")}
+                >
                   <Send className="h-4 w-4" />
                   请求
                 </TabButton>
-                <TabButton active={tab === "load"} onClick={() => setTab("load")}>
+                <TabButton
+                  active={tab === "load"}
+                  tabIndex={tab === "load" ? 0 : -1}
+                  onClick={() => setTab("load")}
+                >
                   <Gauge className="h-4 w-4" />
                   压测
                 </TabButton>
@@ -500,7 +604,9 @@ export function ApiClientPage() {
                       onSelectEnvironment={selectEnvironment}
                       onCreateEnvironment={addEnvironment}
                       onChangeEnvironment={patchEnvironment}
-                      onDeleteEnvironment={removeEnvironment}
+                      onRequestDeleteEnvironment={(id, name) =>
+                        setPendingEnvDelete({ id, name, variables: [] })
+                      }
                       onSend={() => void send()}
                     />
                   </div>
@@ -511,7 +617,8 @@ export function ApiClientPage() {
                         <span className="break-all">{requestError}</span>
                       </div>
                     ) : response ? (
-                      <ResponsePanel response={response} />
+                      // key 绑定响应身份：切到别的请求时强制重置「格式化/响应头」等视图偏好
+                      <ResponsePanel key={selected.id} response={response} />
                     ) : (
                       <Centered>
                         <p className="text-sm text-muted-foreground">
@@ -541,6 +648,19 @@ export function ApiClientPage() {
         confirmLabel="删除"
         onConfirm={confirmDelete}
         onCancel={() => setPendingDelete(null)}
+      />
+
+      <ConfirmDialog
+        open={pendingEnvDelete !== null}
+        destructive
+        title={"删除环境「" + (pendingEnvDelete?.name ?? "") + "」"}
+        description="这个环境里的所有变量都会一起删掉，引用了这些变量的请求会失效。"
+        confirmLabel="删除"
+        onConfirm={() => {
+          if (pendingEnvDelete) removeEnvironment(pendingEnvDelete.id);
+          setPendingEnvDelete(null);
+        }}
+        onCancel={() => setPendingEnvDelete(null)}
       />
 
       <ImportDialog
@@ -716,10 +836,12 @@ function TabButton({
   active,
   onClick,
   children,
+  tabIndex,
 }: {
   active: boolean;
   onClick: () => void;
   children: React.ReactNode;
+  tabIndex?: number;
 }) {
   return (
     <button
@@ -727,6 +849,7 @@ function TabButton({
       onClick={onClick}
       aria-selected={active}
       role="tab"
+      tabIndex={tabIndex}
       className={cn(
         "flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-sm transition-colors",
         active

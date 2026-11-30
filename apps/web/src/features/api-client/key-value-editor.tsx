@@ -42,7 +42,9 @@ export function KeyValueEditor({
   };
 
   const commitDraft = () => {
-    if (!draft.key.trim() && !draft.value) {
+    // 只填了类型/说明的行也有意义，不能因为名称和值为空就丢掉。
+    const hasMeta = showType && (draft.type !== "string" || !!draft.description?.trim());
+    if (!draft.key.trim() && !draft.value && !hasMeta) {
       setDraft(emptyRow());
       return;
     }

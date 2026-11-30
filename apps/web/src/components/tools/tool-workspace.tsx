@@ -1,4 +1,5 @@
 import { useRouterState } from "@tanstack/react-router";
+import { findTool } from "@toolbox/contracts/catalog";
 import { cn } from "@/lib/utils";
 import { useToolTabs } from "@/features/tools/tool-tabs-store";
 import { ToolRunner } from "./tool-runner";
@@ -33,9 +34,15 @@ export function ToolWorkspace() {
    * 的一帧延迟。
    */
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const activeId = pathname.startsWith("/tools/")
-    ? decodeURIComponent(pathname.slice("/tools/".length))
-    : null;
+  let activeId: string | null = null;
+  if (pathname.startsWith("/tools/")) {
+    try {
+      const raw = decodeURIComponent(pathname.slice("/tools/".length));
+      activeId = findTool(raw) ? raw : null;
+    } catch {
+      activeId = null;
+    }
+  }
 
   if (tabs.length === 0) return null;
 

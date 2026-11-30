@@ -73,13 +73,15 @@ export const useToolTabs = create<ToolTabsState>()((set) => ({
       }
 
       const next: ToolTab = { toolId, name, lastActiveAt: Date.now() };
-      // 超出上限时挤掉最久未用的（但不挤掉刚打开的）
-      const trimmed =
-        state.tabs.length >= MAX_TABS
-          ? [...state.tabs]
-              .sort((a, b) => a.lastActiveAt - b.lastActiveAt)
-              .slice(state.tabs.length - MAX_TABS + 1)
-          : state.tabs;
+      // 超出上限时优先挤掉已关闭的面板（它们的 state 本来就不必保留），
+      // 全是在用的才退回到挤掉最久未用的那个。
+      let trimmed = state.tabs;
+      if (state.tabs.length >= MAX_TABS) {
+        const closed = state.tabs.filter((tab) => tab.closed);
+        const victim =
+          closed[0] ?? [...state.tabs].sort((a, b) => a.lastActiveAt - b.lastActiveAt)[0];
+        trimmed = state.tabs.filter((tab) => tab.toolId !== victim?.toolId);
+      }
 
       return { tabs: [...trimmed, next], activeId: toolId };
     }),

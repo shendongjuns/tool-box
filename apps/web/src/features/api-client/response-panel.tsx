@@ -4,6 +4,7 @@ import type { ApiResponse } from "@toolbox/contracts";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import { CodeEditor } from "@/features/remote/editor/code-editor";
+import { toast } from "sonner";
 import { formatBytes, formatMs, statusTone } from "./doc-model";
 
 /*
@@ -50,7 +51,8 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => setCopied(false), 1500);
     } catch {
-      // 剪贴板不可用（非 https 或未授权）时不打断用户，静默即可
+      // 剪贴板不可用（非 https 或未授权）时要说出来，否则点了没反应
+      toast.error("复制失败，请检查浏览器剪贴板权限");
     }
   };
 
@@ -67,11 +69,28 @@ export function ResponsePanel({ response }: { response: ApiResponse }) {
           <span className="text-muted-foreground">跳转 {response.redirects} 次</span>
         )}
         {response.truncated && <Badge variant="warning">已截断</Badge>}
-        <span className="ml-auto flex items-center gap-1 text-sm">
-          <TabButton active={tab === "body"} onClick={() => setTab("body")}>
+        <span
+          role="tablist"
+          aria-label="响应视图"
+          className="ml-auto flex items-center gap-1 text-sm"
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            setTab(tab === "body" ? "headers" : "body");
+          }}
+        >
+          <TabButton
+            active={tab === "body"}
+            tabIndex={tab === "body" ? 0 : -1}
+            onClick={() => setTab("body")}
+          >
             响应体
           </TabButton>
-          <TabButton active={tab === "headers"} onClick={() => setTab("headers")}>
+          <TabButton
+            active={tab === "headers"}
+            tabIndex={tab === "headers" ? 0 : -1}
+            onClick={() => setTab("headers")}
+          >
             响应头 {response.headers.length}
           </TabButton>
         </span>
@@ -146,15 +165,20 @@ function TabButton({
   active,
   onClick,
   children,
+  tabIndex,
 }: {
   active: boolean;
   onClick: () => void;
   children: React.ReactNode;
+  tabIndex?: number;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
+      role="tab"
+      aria-selected={active}
+      tabIndex={tabIndex}
       className={cn(
         "rounded-md px-2.5 py-1 transition-colors",
         active

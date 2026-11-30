@@ -294,9 +294,9 @@ function LoadTestResultView({ result }: { result: ApiLoadTestResult }) {
         <section>
           <h4 className="mb-2 text-sm font-medium text-muted-foreground">错误明细</h4>
           <div className="space-y-1">
-            {result.errors.map((item) => (
+            {result.errors.map((item, index) => (
               <div
-                key={item.message}
+                key={item.message + "-" + String(index)}
                 className="flex items-start justify-between gap-3 rounded-md bg-muted/40 px-2.5 py-1.5 text-sm"
               >
                 <span className="break-all text-destructive">{item.message}</span>
@@ -372,6 +372,8 @@ function PercentBar({
 
 /** 输入框里的数字：非法时保留旧值，越界时夹紧 —— 不让空字符串把界面搞崩。 */
 function clampNumber(raw: string, min: number, max: number, fallback: number): number {
+  // Number("") 是 0，会把空输入夹到 min；这里要的是「保留旧值」。
+  if (!raw.trim()) return fallback;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return fallback;
   return Math.min(max, Math.max(min, Math.round(parsed)));

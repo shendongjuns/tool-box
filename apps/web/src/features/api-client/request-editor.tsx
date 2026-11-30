@@ -70,6 +70,19 @@ const BODY_PLACEHOLDER: Partial<Record<ApiBodyType, string>> = {
 
 type TabKey = "params" | "headers" | "body" | "env";
 
+/** tablist 上的左右方向键：让键盘用户也能在标签间移动。 */
+function onTabKeyDown(
+  event: React.KeyboardEvent<HTMLDivElement>,
+  index: number,
+  length: number,
+  focus: (index: number) => void,
+): void {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const step = event.key === "ArrowRight" ? 1 : -1;
+  focus((index + step + length) % length);
+}
+
 const TABS: { key: TabKey; label: string }[] = [
   { key: "params", label: "参数" },
   { key: "headers", label: "请求头" },
@@ -88,7 +101,7 @@ export function RequestEditor({
   onSelectEnvironment,
   onCreateEnvironment,
   onChangeEnvironment,
-  onDeleteEnvironment,
+  onRequestDeleteEnvironment,
   onSend,
 }: {
   request: ApiRequest;
@@ -102,7 +115,8 @@ export function RequestEditor({
   onSelectEnvironment: (id: string | null) => void;
   onCreateEnvironment: (name: string) => void;
   onChangeEnvironment: (environment: ApiEnvironment) => void;
-  onDeleteEnvironment: (id: string) => void;
+  /** 走页面层的确认弹窗删环境。 */
+  onRequestDeleteEnvironment: (id: string, name: string) => void;
   onSend: () => void;
 }) {
   const [tab, setTab] = React.useState<TabKey>("params");
@@ -230,7 +244,16 @@ export function RequestEditor({
       </div>
 
       {/* 页签 */}
-      <div className="flex shrink-0 items-center gap-0.5 border-b border-border px-2">
+      <div
+        role="tablist"
+        aria-label="请求编辑区"
+        className="flex shrink-0 items-center gap-0.5 border-b border-border px-2"
+        onKeyDown={(event) => {
+          const index = TABS.findIndex((item) => item.key === tab);
+          if (index >= 0)
+            onTabKeyDown(event, index, TABS.length, (next) => setTab(TABS[next]!.key));
+        }}
+      >
         {TABS.map((item) => {
           const badge =
             item.key === "params"
@@ -316,6 +339,13 @@ export function RequestEditor({
               role="tablist"
               aria-label="请求体类型"
               className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border pb-0"
+              onKeyDown={(event) => {
+                const index = BODY_TYPES.findIndex((item) => item.value === request.bodyType);
+                if (index >= 0)
+                  onTabKeyDown(event, index, BODY_TYPES.length, (next) =>
+                    onChange({ bodyType: BODY_TYPES[next]!.value }),
+                  );
+              }}
             >
               {BODY_TYPES.map((item) => {
                 const active = request.bodyType === item.value;
@@ -363,7 +393,7 @@ export function RequestEditor({
             onSelect={onSelectEnvironment}
             onCreate={onCreateEnvironment}
             onChange={onChangeEnvironment}
-            onDelete={onDeleteEnvironment}
+            onDelete={onRequestDeleteEnvironment}
           />
         )}
       </div>
@@ -705,10 +735,18 @@ function EnvironmentTab({
   onSelect: (id: string | null) => void;
   onCreate: (name: string) => void;
   onChange: (environment: ApiEnvironment) => void;
-  onDelete: (id: string) => void;
+  onDelete: (id: string, name: string) => void;
 }) {
   const [newName, setNewName] = React.useState("");
   const active = environments.find((item) => item.id === activeEnvironmentId) ?? null;
+
+  const submitNew = () => {
+    const name = newName.trim();
+    if (!name) return;
+    setNewName("");
+    // id 由页面生成并写进文档，这里只递名字
+    onCreate(name);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
@@ -732,7 +770,7 @@ function EnvironmentTab({
             <Button
               size="icon"
               variant="ghost"
-              onClick={() => onDelete(active.id)}
+              onClick={() => onDelete(active.id, active.name)}
               aria-label={"删除环境 " + active.name}
               title="删除这个环境"
               className="shrink-0 text-muted-foreground hover:text-destructive"
@@ -758,35 +796,35 @@ function EnvironmentTab({
           />
         </div>
       ) : (
-        <div className="space-y-2">
-          <FieldHint className="text-sm">
-            还没有选择环境。可以新建一个，把常用的地址前缀、令牌放进去。
-          </FieldHint>
-          <div className="flex items-center gap-2">
-            <Input
-              value={newName}
-              onChange={(event) => setNewName(event.target.value)}
-              placeholder="环境名，例如「本地」「预发」"
-              aria-label="新环境名称"
-              className="h-9 text-sm"
-            />
-            <Button
-              variant="outline"
-              disabled={!newName.trim()}
-              onClick={() => {
-                const name = newName.trim();
-                if (!name) return;
-                setNewName("");
-                // id 由页面生成并写进文档，这里只递名字
-                onCreate(name);
-              }}
-              className="shrink-0"
-            >
-              新建
-            </Button>
-          </div>
-        </div>
+        <FieldHint className="text-sm">
+          还没有选择环境。选中一个已有的环境，或在下面新建一个，把常用的地址前缀、令牌放进去。
+        </FieldHint>
       )}
+
+      {/* 新建行始终可见：选中环境时也能继续建下一个，不用先切回「不使用环境」。 */}
+      <div className="mt-auto flex items-center gap-2 border-t border-border pt-2">
+        <Input
+          value={newName}
+          onChange={(event) => setNewName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              event.preventDefault();
+              submitNew();
+            }
+          }}
+          placeholder="新环境名，例如「本地」「预发」"
+          aria-label="新环境名称"
+          className="h-9 min-w-0 flex-1 text-sm"
+        />
+        <Button
+          variant="outline"
+          disabled={!newName.trim()}
+          onClick={submitNew}
+          className="shrink-0"
+        >
+          新建
+        </Button>
+      </div>
     </div>
   );
 }

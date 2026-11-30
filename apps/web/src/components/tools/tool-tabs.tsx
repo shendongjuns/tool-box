@@ -1,3 +1,4 @@
+import * as React from "react";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { X } from "lucide-react";
 import { findTool } from "@toolbox/contracts/catalog";
@@ -19,9 +20,19 @@ export function ToolTabs() {
   const { tabs, close } = useToolTabs();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const navigate = useNavigate();
+  const tablistRef = React.useRef<HTMLDivElement>(null);
 
   const inTools = pathname.startsWith("/tools/");
-  const activeId = inTools ? decodeURIComponent(pathname.slice("/tools/".length)) : null;
+  let activeId: string | null = null;
+  if (inTools) {
+    try {
+      const raw = decodeURIComponent(pathname.slice("/tools/".length));
+      // 路由 loader 已经校验过工具 id，这里再挡一次畸形 URL（如 /tools/%）
+      activeId = findTool(raw) ? raw : null;
+    } catch {
+      activeId = null;
+    }
+  }
   // 已关闭的标签只是面板还挂着保状态，不再显示在标签栏
   const visibleTabs = tabs.filter((tab) => !tab.closed);
 
@@ -34,6 +45,7 @@ export function ToolTabs() {
 
   return (
     <div
+      ref={tablistRef}
       role="tablist"
       aria-label="已打开的工具"
       /*
@@ -42,6 +54,28 @@ export function ToolTabs() {
        * 也不会把右侧控件挤走。
        */
       className="flex h-8 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      onKeyDown={(event) => {
+        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+        // 只处理标签本身的方向键；焦点在关闭按钮上时不该切换标签
+        if (
+          event.target !== event.currentTarget &&
+          !(event.target as HTMLElement).closest('[role="tab"]')
+        )
+          return;
+        event.preventDefault();
+        const index = visibleTabs.findIndex((tab) => tab.toolId === activeId);
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        const next = visibleTabs[(index + step + visibleTabs.length) % visibleTabs.length];
+        if (next) {
+          activate(next.toolId);
+          // ARIA tabs 模式：方向键切换后焦点要跟着走到新标签
+          requestAnimationFrame(() => {
+            tablistRef.current
+              ?.querySelector<HTMLElement>(`[data-tool-tab="${next.toolId}"]`)
+              ?.focus();
+          });
+        }
+      }}
     >
       {visibleTabs.map((tab) => {
         const tool = findTool(tab.toolId);
@@ -50,12 +84,15 @@ export function ToolTabs() {
         return (
           <div
             key={tab.toolId}
+            data-tool-tab={tab.toolId}
             role="tab"
             aria-selected={isActive}
             aria-label={`${tab.name}${isActive ? "（当前）" : ""}`}
-            tabIndex={0}
+            tabIndex={isActive ? 0 : -1}
             onClick={() => activate(tab.toolId)}
             onKeyDown={(event) => {
+              // 关闭按钮等子元素上的按键交给它们自己处理，别被父级 preventDefault 拦掉
+              if (event.target !== event.currentTarget) return;
               if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
                 activate(tab.toolId);
@@ -83,19 +120,32 @@ export function ToolTabs() {
                 event.stopPropagation();
                 const wasActive = isActive;
                 close(tab.toolId);
-                // 关掉当前标签时要导航走，否则路由停在已关闭的工具上
+                // 关掉当前标签时要导航走，否则路由停在已关闭的工具上。
+                // 用 replace 而不是 push：浏览器后退不该把一个已关闭的标签复活。
                 if (wasActive) {
                   const remaining = visibleTabs.filter((item) => item.toolId !== tab.toolId);
                   const next = remaining[remaining.length - 1];
                   if (next) {
-                    void navigate({ to: "/tools/$toolId", params: { toolId: next.toolId } });
+                    void navigate({
+                      to: "/tools/$toolId",
+                      params: { toolId: next.toolId },
+                      replace: true,
+                    });
                   } else {
-                    void navigate({ to: "/dashboard" });
+                    void navigate({ to: "/dashboard", replace: true });
                   }
+                  // 焦点别丢：下一帧把焦点放到接替的标签上（或标签栏本身）。
+                  requestAnimationFrame(() => {
+                    const el = tablistRef.current?.querySelector<HTMLElement>(
+                      `[data-tool-tab="${next?.toolId ?? ""}"]`,
+                    );
+                    (el ?? tablistRef.current)?.focus();
+                  });
                 }
               }}
               title={`关闭 ${tab.name}`}
               aria-label={`关闭 ${tab.name}`}
+              tabIndex={-1}
               className={cn(
                 "-mr-0.5 shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive",
                 /*

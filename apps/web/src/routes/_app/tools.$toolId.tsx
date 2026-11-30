@@ -27,6 +27,9 @@ export const Route = createFileRoute("/_app/tools/$toolId")({
  * 为什么不在这里渲染：路由切换会卸载组件，工具状态（输入内容、
  * 滚动位置、图表历史）会全部丢失。常驻挂载才能保住这些。
  */
+/** 同一会话里同一工具只记一次「最近使用」，避免来回切标签刷屏。 */
+const touchedInSession = new Set<string>();
+
 function ToolPage() {
   const { tool } = Route.useLoaderData();
   const api = useApi();
@@ -46,6 +49,8 @@ function ToolPage() {
    * 仪表盘的「最近使用」拿不到数据。
    */
   React.useEffect(() => {
+    if (touchedInSession.has(tool.id)) return;
+    touchedInSession.add(tool.id);
     let cancelled = false;
     void api
       .touchTool(tool.id)
