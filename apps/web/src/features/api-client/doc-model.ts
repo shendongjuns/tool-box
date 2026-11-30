@@ -168,6 +168,32 @@ export function methodTone(method: ApiMethod): string {
   }
 }
 
+/**
+ * 把从任何数据源读回来的文档补成当前契约的形状。
+ *
+ * 这是读边界，不是写边界：服务端代发那条路会过 zod 的 .default([])，
+ * 但桌面端本地数据源走 Rust 内嵌的 tiny_http，它只做最低限度的形状校验，
+ * 2.3.0 时期存下的请求没有 form 字段 —— 直接渲染会在
+ * request.form.filter(...) 上崩掉整个页面（Cannot read properties of
+ * undefined (reading filter)）。兼容旧文档就在这里统一补默认值，
+ * 不要在每个组件里各写一遍 ?. 。
+ */
+export function normalizeApiClientDoc(doc: ApiClientDoc): ApiClientDoc {
+  return {
+    ...doc,
+    collections: Array.isArray(doc.collections) ? doc.collections : [],
+    requests: (Array.isArray(doc.requests) ? doc.requests : []).map((request) => ({
+      ...request,
+      query: Array.isArray(request.query) ? request.query : [],
+      headers: Array.isArray(request.headers) ? request.headers : [],
+      form: Array.isArray(request.form) ? request.form : [],
+    })),
+    environments: (Array.isArray(doc.environments) ? doc.environments : []).map((env) => ({
+      ...env,
+      variables: Array.isArray(env.variables) ? env.variables : [],
+    })),
+  };
+}
 /** 文档里所有请求（含未分组）。 */
 export function requestsOf(doc: ApiClientDoc | null): ApiRequest[] {
   return doc?.requests ?? [];

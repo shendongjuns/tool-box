@@ -12,6 +12,7 @@ import {
   methodTone,
   missingVars,
   newId,
+  normalizeApiClientDoc,
   requestsIn,
   requestsOf,
   resolveVars,
@@ -276,5 +277,69 @@ describe("集合分组", () => {
     expect(requestsIn(doc, "c1").map((item) => item.id)).toEqual(["r1"]);
     expect(requestsIn(doc, null).map((item) => item.id)).toEqual(["r2"]);
     expect(requestsIn(doc, "不存在")).toEqual([]);
+  });
+});
+
+describe("旧文档兼容", () => {
+  /*
+   * 2.3.0 时期的请求没有 form 字段。桌面端本地数据源走 Rust 内嵌 HTTP，
+   * 它只做最低限度的形状校验，会把旧文档原样吐回来 —— 渲染时
+   * request.form.filter(...) 直接抛 Cannot read properties of undefined。
+   * 服务端代发那条路恰好过 zod 的 .default([])，所以只在桌面端复现。
+   */
+  it("2.3.0 的旧请求补上 form/query/headers", () => {
+    const legacy = {
+      version: 1 as const,
+      collections: [],
+      environments: [],
+      activeEnvironmentId: null,
+      requests: [
+        {
+          id: "old-1",
+          collectionId: null,
+          name: "旧请求",
+          method: "GET" as const,
+          url: "https://example.com",
+          bodyType: "none" as const,
+          body: "",
+        },
+      ],
+    };
+
+    // 用 unknown 绕开类型检查：这正是运行时拿到的形状
+    const doc = normalizeApiClientDoc(
+      legacy as unknown as Parameters<typeof normalizeApiClientDoc>[0],
+    );
+    const first = doc.requests[0]!;
+    expect(first.form).toEqual([]);
+    expect(first.query).toEqual([]);
+    expect(first.headers).toEqual([]);
+    // 不修改原对象
+    expect((legacy.requests[0] as Record<string, unknown>).form).toBeUndefined();
+  });
+
+  it("环境变量的空缺字段也补上", () => {
+    const doc = normalizeApiClientDoc({
+      version: 1,
+      collections: [],
+      requests: [],
+      environments: [{ id: "e1", name: "旧环境" }],
+      activeEnvironmentId: null,
+    } as unknown as Parameters<typeof normalizeApiClientDoc>[0]);
+    expect(doc.environments[0]!.variables).toEqual([]);
+  });
+
+  it("已经是新形状时保持原样，不重复造对象", () => {
+    const current = {
+      version: 1 as const,
+      collections: [],
+      environments: [],
+      activeEnvironmentId: null,
+      requests: [
+        request({ form: [{ key: "f", value: "a.txt", enabled: true, kind: "file" as const }] }),
+      ],
+    };
+    const doc = normalizeApiClientDoc(current);
+    expect(doc.requests[0]!.form).toHaveLength(1);
   });
 });

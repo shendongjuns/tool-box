@@ -547,6 +547,34 @@ fn api_client_doc_valid(doc: &serde_json::Value) -> bool {
     )
 }
 
+/// 把旧版本文档补成当前形状。
+///
+/// 服务端代发那条路会过 zod 的 .default([])，本地 Rust 只做最低限度校验，
+/// 2.3.0 存下的请求没有 form 字段 —— 前端渲染时会崩。
+/// 在读边界统一补齐，写回去时就已是新形状。
+fn normalize_api_client_doc(doc: &mut serde_json::Value) {
+    let Some(requests) = doc.get_mut("requests").and_then(|v| v.as_array_mut()) else {
+        return;
+    };
+    for request in requests {
+        let Some(obj) = request.as_object_mut() else { continue };
+        for key in ["query", "headers", "form"] {
+            if !obj.get(key).map(|v| v.is_array()).unwrap_or(false) {
+                obj.insert(key.to_string(), serde_json::json!([]));
+            }
+        }
+    }
+    if let Some(envs) = doc.get_mut("environments").and_then(|v| v.as_array_mut()) {
+        for env in envs {
+            if let Some(obj) = env.as_object_mut() {
+                if !obj.get("variables").map(|v| v.is_array()).unwrap_or(false) {
+                    obj.insert("variables".to_string(), serde_json::json!([]));
+                }
+            }
+        }
+    }
+}
+
 fn read_body(request: &mut Request) -> serde_json::Value {
     let mut buffer = String::new();
     let _ = request.as_reader().read_to_string(&mut buffer);
@@ -1278,11 +1306,14 @@ fn handle(state: &AppState, mut request: Request) {
                         .ok()
                         .filter(api_client_doc_valid);
                     match parsed {
-                        Some(value) => respond_json(
-                            request,
-                            200,
-                            &serde_json::json!({ "doc": value, "updatedAt": updated_at }),
-                        ),
+                        Some(mut value) => {
+                            normalize_api_client_doc(&mut value);
+                            respond_json(
+                                request,
+                                200,
+                                &serde_json::json!({ "doc": value, "updatedAt": updated_at }),
+                            )
+                        }
                         None => respond_json(
                             request,
                             200,

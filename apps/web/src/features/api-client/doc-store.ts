@@ -6,6 +6,7 @@ import { useApi } from "@/lib/api-context";
 import { useAuth } from "@/lib/auth-session";
 import { queryKeys, useCurrentSourceKey } from "@/lib/hooks";
 import { DocBuffer, type SaveState } from "./doc-buffer";
+import { normalizeApiClientDoc } from "./doc-model";
 
 /*
  * API 客户端文档的本地草稿 + 自动保存。
@@ -78,7 +79,7 @@ export function useApiClientDoc(): ApiClientDocController {
    */
   React.useEffect(() => {
     if (!query.data) return;
-    buffer.hydrate(query.data.doc);
+    buffer.hydrate(normalizeApiClientDoc(query.data.doc));
   }, [buffer, query.data]);
 
   // 卸载时停掉定时器，并把还没发出去的改动补发一次。
