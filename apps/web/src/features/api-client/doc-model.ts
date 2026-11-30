@@ -5,6 +5,7 @@ import type {
   ApiFormField,
   ApiKeyValue,
   ApiMethod,
+  ApiParamType,
   ApiRequest,
 } from "@toolbox/contracts";
 
@@ -46,18 +47,41 @@ export function createRequest(collectionId: string | null): ApiRequest {
   };
 }
 
+/** 空键值行：key 与 value 都为空、默认启用、类型默认 string。 */
+export function emptyRow(): ApiKeyValue {
+  return { key: "", value: "", enabled: true, type: "string", description: "" };
+}
+
 /** 空表单字段行。 */
 export function emptyFormField(): ApiFormField {
-  return { key: "", value: "", enabled: true, kind: "text" };
+  return {
+    key: "",
+    value: "",
+    enabled: true,
+    kind: "text",
+    type: "string",
+    description: "",
+  };
+}
+
+/** 参数表格里可选的类型（不含「引用模型」——它在调试工具里没有实际作用）。 */
+export const PARAM_TYPES: { value: ApiParamType; label: string }[] = [
+  { value: "string", label: "string" },
+  { value: "integer", label: "integer" },
+  { value: "boolean", label: "boolean" },
+  { value: "number", label: "number" },
+  { value: "file", label: "file" },
+  { value: "array", label: "array" },
+  { value: "object", label: "object" },
+];
+
+/** 旧文档可能没有 type / description，读出来时补默认值，避免 undefined 乱入 select。 */
+export function paramType(row: { type?: ApiParamType }): ApiParamType {
+  return row.type ?? "string";
 }
 
 export function createEnvironment(name: string): ApiEnvironment {
   return { id: newId("env"), name, variables: [] };
-}
-
-/** 空键值行：key 与 value 都为空、默认启用。 */
-export function emptyRow(): ApiKeyValue {
-  return { key: "", value: "", enabled: true };
 }
 
 /* ---------------- 变量替换 ---------------- */
@@ -184,13 +208,29 @@ export function normalizeApiClientDoc(doc: ApiClientDoc): ApiClientDoc {
     collections: Array.isArray(doc.collections) ? doc.collections : [],
     requests: (Array.isArray(doc.requests) ? doc.requests : []).map((request) => ({
       ...request,
-      query: Array.isArray(request.query) ? request.query : [],
-      headers: Array.isArray(request.headers) ? request.headers : [],
-      form: Array.isArray(request.form) ? request.form : [],
+      query: (Array.isArray(request.query) ? request.query : []).map((row) => ({
+        ...row,
+        type: paramType(row),
+        description: row.description ?? "",
+      })),
+      headers: (Array.isArray(request.headers) ? request.headers : []).map((row) => ({
+        ...row,
+        type: paramType(row),
+        description: row.description ?? "",
+      })),
+      form: (Array.isArray(request.form) ? request.form : []).map((row) => ({
+        ...row,
+        type: paramType(row),
+        description: row.description ?? "",
+      })),
     })),
     environments: (Array.isArray(doc.environments) ? doc.environments : []).map((env) => ({
       ...env,
-      variables: Array.isArray(env.variables) ? env.variables : [],
+      variables: (Array.isArray(env.variables) ? env.variables : []).map((row) => ({
+        ...row,
+        type: paramType(row),
+        description: row.description ?? "",
+      })),
     })),
   };
 }

@@ -1,11 +1,13 @@
 import * as React from "react";
-import { AlertTriangle, FileUp, Loader2, Plus, Send, Trash2, X } from "lucide-react";
+import { AlertTriangle, FileUp, FolderInput, Loader2, Plus, Send, Trash2, X } from "lucide-react";
 import type {
   ApiBodyType,
+  ApiCollection,
   ApiEnvironment,
   ApiFormField,
   ApiKeyValue,
   ApiMethod,
+  ApiParamType,
   ApiRequest,
 } from "@toolbox/contracts";
 import { cn } from "@/lib/utils";
@@ -14,7 +16,15 @@ import { Input } from "@/components/ui/input";
 import { Field, FieldHint, FieldLabel } from "@/components/ui/field";
 import { CodeEditor } from "@/features/remote/editor/code-editor";
 import { KeyValueEditor } from "./key-value-editor";
-import { buildHeaders, buildUrl, emptyFormField, missingVars, methodTone } from "./doc-model";
+import {
+  buildHeaders,
+  buildUrl,
+  emptyFormField,
+  missingVars,
+  methodTone,
+  PARAM_TYPES,
+  paramType,
+} from "./doc-model";
 import {
   clearPickedFile,
   getPickedFile,
@@ -35,14 +45,20 @@ import {
 
 const METHODS: ApiMethod[] = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"];
 
+/**
+ * 请求体的七种形态，顺序与主流 REST 客户端一致：
+ * none → form-data → x-www-form-urlencoded → JSON → XML → Text → Binary。
+ * 这里用一行标签而不是下拉——切换请求体格式是编辑时最频繁的动作之一，
+ * 摊开摆在眼前比藏进下拉里省一次点击。
+ */
 const BODY_TYPES: { value: ApiBodyType; label: string }[] = [
-  { value: "none", label: "无" },
+  { value: "none", label: "none" },
+  { value: "multipart", label: "form-data" },
+  { value: "form", label: "x-www-form-urlencoded" },
   { value: "json", label: "JSON" },
   { value: "xml", label: "XML" },
-  { value: "text", label: "文本" },
-  { value: "form", label: "表单" },
-  { value: "multipart", label: "表单（含文件）" },
-  { value: "binary", label: "二进制" },
+  { value: "text", label: "Text" },
+  { value: "binary", label: "Binary" },
 ];
 
 /** 各类型请求体的提示文案。 */
@@ -63,10 +79,12 @@ const TABS: { key: TabKey; label: string }[] = [
 
 export function RequestEditor({
   request,
+  collections,
   environments,
   activeEnvironmentId,
   sending,
   onChange,
+  onMoveToGroup,
   onSelectEnvironment,
   onCreateEnvironment,
   onChangeEnvironment,
@@ -74,10 +92,13 @@ export function RequestEditor({
   onSend,
 }: {
   request: ApiRequest;
+  collections: ApiCollection[];
   environments: ApiEnvironment[];
   activeEnvironmentId: string | null;
   sending: boolean;
   onChange: (patch: Partial<ApiRequest>) => void;
+  /** 把当前请求移进某个集合（null = 未分组）。 */
+  onMoveToGroup: (collectionId: string | null) => void;
   onSelectEnvironment: (id: string | null) => void;
   onCreateEnvironment: (name: string) => void;
   onChangeEnvironment: (environment: ApiEnvironment) => void;
@@ -134,6 +155,21 @@ export function RequestEditor({
             placeholder="请求名称"
             aria-label="请求名称"
           />
+          <FolderInput className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <select
+            value={request.collectionId ?? ""}
+            onChange={(event) => onMoveToGroup(event.target.value || null)}
+            aria-label="请求所属分组"
+            title="选择 / 移动分组"
+            className="h-7 max-w-[10rem] shrink-0 rounded-md border border-input bg-[var(--card)] px-1.5 text-xs text-muted-foreground outline-none focus:border-[var(--primary)]"
+          >
+            <option value="">未分组</option>
+            {collections.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
         </div>
         <div className="flex items-center gap-2">
           <select
@@ -242,6 +278,7 @@ export function RequestEditor({
               onChange={(query: ApiKeyValue[]) => onChange({ query })}
               keyPlaceholder="参数名"
               valuePlaceholder="参数值，支持 {{变量}}"
+              showType
             />
             <FieldHint className="text-sm">
               这里填的会拼到地址后面，不用手动改 URL 里的 ? 与 &amp;。
@@ -266,20 +303,35 @@ export function RequestEditor({
 
         {tab === "body" && (
           <div className="flex min-h-0 flex-1 flex-col gap-2">
-            <div className="flex items-center gap-2">
-              <FieldLabel className="text-sm">请求体</FieldLabel>
-              <select
-                value={request.bodyType}
-                onChange={(event) => onChange({ bodyType: event.target.value as ApiBodyType })}
-                aria-label="请求体类型"
-                className="ml-auto h-9 rounded-md border border-input bg-[var(--card)] px-2.5 text-sm outline-none focus:border-[var(--primary)]"
-              >
-                {BODY_TYPES.map((item) => (
-                  <option key={item.value} value={item.value}>
+            {/* 七种请求体摊成一行标签，当前项高亮 */}
+            <div
+              role="tablist"
+              aria-label="请求体类型"
+              className="flex shrink-0 items-center gap-0.5 overflow-x-auto border-b border-border pb-0"
+            >
+              {BODY_TYPES.map((item) => {
+                const active = request.bodyType === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => onChange({ bodyType: item.value })}
+                    className={cn(
+                      "relative shrink-0 whitespace-nowrap px-2.5 py-1.5 text-sm transition-colors",
+                      active
+                        ? "font-medium text-foreground"
+                        : "text-muted-foreground hover:text-foreground",
+                    )}
+                  >
                     {item.label}
-                  </option>
-                ))}
-              </select>
+                    {active && (
+                      <span className="absolute inset-x-1 -bottom-px h-0.5 rounded-full bg-[var(--primary)]" />
+                    )}
+                  </button>
+                );
+              })}
             </div>
 
             <BodyEditor request={request} onChange={onChange} />
@@ -363,8 +415,13 @@ function MultipartEditor({
   onChange: (patch: Partial<ApiRequest>) => void;
 }) {
   const rows = request.form;
+  /** 类型改成 file 时把 kind 一起切过去；发送时才真正读文件内容。 */
   const update = (index: number, patch: Partial<ApiFormField>) => {
-    onChange({ form: rows.map((row, i) => (i === index ? { ...row, ...patch } : row)) });
+    const applied: Partial<ApiFormField> = { ...patch };
+    if (patch.type !== undefined) applied.kind = patch.type === "file" ? "file" : "text";
+    if (patch.kind !== undefined)
+      applied.type = patch.kind === "file" ? "file" : paramType(rows[index] ?? { type: "string" });
+    onChange({ form: rows.map((row, i) => (i === index ? { ...row, ...applied } : row)) });
   };
   const remove = (index: number) => {
     onChange({ form: rows.filter((_, i) => i !== index) });
@@ -372,13 +429,21 @@ function MultipartEditor({
 
   return (
     <div className="flex flex-col gap-2">
+      <div className="grid grid-cols-[28px_1fr_2fr_7rem_1fr_28px] items-center gap-2 px-1 text-xs text-muted-foreground">
+        <span aria-hidden="true" />
+        <span>参数名</span>
+        <span>参数值</span>
+        <span>类型</span>
+        <span>说明</span>
+        <span aria-hidden="true" />
+      </div>
       {rows.length === 0 && (
         <p className="py-6 text-center text-sm text-muted-foreground">
-          还没有字段。下面加一行，选「文件」就能带附件。
+          还没有字段。下面加一行，类型选 file 就能带附件。
         </p>
       )}
       {rows.map((row, index) => (
-        <div key={index} className="flex items-center gap-2">
+        <div key={index} className="grid grid-cols-[28px_1fr_2fr_7rem_1fr_28px] items-center gap-2">
           <input
             type="checkbox"
             checked={row.enabled}
@@ -390,18 +455,9 @@ function MultipartEditor({
             value={row.key}
             onChange={(event) => update(index, { key: event.target.value })}
             placeholder="字段名"
-            className="h-9 flex-1 font-mono text-sm"
+            className="h-9 min-w-0 font-mono text-sm"
             aria-label={"第 " + String(index + 1) + " 项字段名"}
           />
-          <select
-            value={row.kind}
-            onChange={(event) => update(index, { kind: event.target.value as "text" | "file" })}
-            aria-label={"第 " + String(index + 1) + " 项类型"}
-            className="h-9 shrink-0 rounded-md border border-input bg-[var(--card)] px-1.5 text-sm outline-none focus:border-[var(--primary)]"
-          >
-            <option value="text">文本</option>
-            <option value="file">文件</option>
-          </select>
           {row.kind === "file" ? (
             <FileFieldCell
               requestId={request.id}
@@ -415,10 +471,29 @@ function MultipartEditor({
               value={row.value}
               onChange={(event) => update(index, { value: event.target.value })}
               placeholder="值，支持 {{变量}}"
-              className="h-9 flex-[2] font-mono text-sm"
+              className="h-9 min-w-0 font-mono text-sm"
               aria-label={"第 " + String(index + 1) + " 项的值"}
             />
           )}
+          <select
+            value={paramType(row)}
+            onChange={(event) => update(index, { type: event.target.value as ApiParamType })}
+            aria-label={"第 " + String(index + 1) + " 项类型"}
+            className="h-9 min-w-0 rounded-md border border-input bg-[var(--card)] px-1.5 text-sm outline-none focus:border-[var(--primary)]"
+          >
+            {PARAM_TYPES.map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+          <Input
+            value={row.description ?? ""}
+            onChange={(event) => update(index, { description: event.target.value })}
+            placeholder="说明"
+            className="h-9 min-w-0 text-sm"
+            aria-label={"第 " + String(index + 1) + " 项说明"}
+          />
           <button
             type="button"
             onClick={() => remove(index)}

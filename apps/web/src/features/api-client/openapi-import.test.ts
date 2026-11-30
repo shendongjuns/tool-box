@@ -137,8 +137,8 @@ describe("OpenAPI 3.0 JSON", () => {
   it("query 参数进 request.query，值取 schema.default，缺省为空串", () => {
     const request = byName(result.requests, "列出宠物");
     expect(request.query).toEqual([
-      { key: "limit", value: "20", enabled: true },
-      { key: "page", value: "", enabled: true },
+      { key: "limit", value: "20", enabled: true, type: "integer" },
+      { key: "page", value: "", enabled: true, type: "integer" },
     ]);
   });
 
@@ -438,7 +438,7 @@ describe("请求体形态", () => {
     const request = result.requests[0];
     expect(request?.bodyType).toBe("multipart");
     expect(request?.form).toEqual([
-      { key: "avatar", value: "", enabled: true, kind: "file" },
+      { key: "avatar", value: "", enabled: true, kind: "file", type: "file" },
       { key: "nickname", value: "小明", enabled: true, kind: "text" },
     ]);
   });

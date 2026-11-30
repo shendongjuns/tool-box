@@ -5,6 +5,7 @@ import type {
   ApiFormField,
   ApiKeyValue,
   ApiMethod,
+  ApiParamType,
   ApiRequest,
 } from "@toolbox/contracts";
 import { parse as parseYaml } from "yaml";
@@ -352,6 +353,21 @@ function schemaType(schema: Record<string, unknown>): string {
   return "";
 }
 
+/** 把 OpenAPI 的 schema.type 收敛到界面支持的类型下拉选项。 */
+function toParamType(type: string): ApiParamType {
+  switch (type.toLowerCase()) {
+    case "integer":
+    case "number":
+    case "boolean":
+    case "file":
+    case "array":
+    case "object":
+      return type.toLowerCase() as ApiParamType;
+    default:
+      return "string";
+  }
+}
+
 function sampleString(schema: Record<string, unknown>): string {
   switch (asString(schema.format).toLowerCase()) {
     case "date":
@@ -565,7 +581,7 @@ function formFieldsFromSchema(
     }
     const property = mergeAllOf(resolveNode(propertySchema, ctx) ?? {}, ctx);
     const file = isBinarySchema(property);
-    fields.push({
+    const field: ApiFormField = {
       key: clampText(key, MAX_KEY, () => {
         stats.truncatedKeys += 1;
       }),
@@ -576,7 +592,19 @@ function formFieldsFromSchema(
           }),
       enabled: true,
       kind: file ? "file" : "text",
-    });
+    };
+    if (file) field.type = "file";
+    else {
+      const type = toParamType(schemaType(property));
+      if (type !== "string") field.type = type;
+    }
+    const description = asString(property.description);
+    if (description.trim().length > 0) {
+      field.description = clampText(description, 1024, () => {
+        stats.truncatedValues += 1;
+      });
+    }
+    fields.push(field);
   }
   return fields;
 }
@@ -753,8 +781,14 @@ function parameterValue(parameter: Record<string, unknown>, ctx: SampleContext):
   return "";
 }
 
-function makeRow(key: string, value: string, stats: ImportStats): ApiKeyValue {
-  return {
+function makeRow(
+  key: string,
+  value: string,
+  stats: ImportStats,
+  type: ApiParamType = "string",
+  description = "",
+): ApiKeyValue {
+  const row: ApiKeyValue = {
     key: clampText(key, MAX_KEY, () => {
       stats.truncatedKeys += 1;
     }),
@@ -763,6 +797,15 @@ function makeRow(key: string, value: string, stats: ImportStats): ApiKeyValue {
     }),
     enabled: true,
   };
+  // 只有拿到「非默认」的元信息才写进去：普通字符串行不塞一堆空字段，
+  // 既让导出的文档保持精简，也让类型/说明真的出现在界面上有意义。
+  if (type !== "string") row.type = type;
+  if (description.trim().length > 0) {
+    row.description = clampText(description, 1024, () => {
+      stats.truncatedValues += 1;
+    });
+  }
+  return row;
 }
 
 /**
@@ -837,7 +880,9 @@ function buildOperationRequest(args: OperationArgs): ApiRequest {
         stats.droppedQuery += 1;
         continue;
       }
-      query.push(makeRow(key, parameterValue(parameter, ctx), stats));
+      const type = toParamType(schemaType(asRecord(parameter.schema)));
+      const description = asString(parameter.description);
+      query.push(makeRow(key, parameterValue(parameter, ctx), stats, type, description));
     } else if (location === "header") {
       if (headers.length >= MAX_ROWS) {
         stats.droppedHeaders += 1;

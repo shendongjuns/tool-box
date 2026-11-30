@@ -1,5 +1,14 @@
 import * as React from "react";
-import { ChevronRight, Copy, Folder, FolderInput, Pencil, Plus, Trash2 } from "lucide-react";
+import {
+  ChevronRight,
+  Copy,
+  Folder,
+  FolderInput,
+  Pencil,
+  Plus,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import type { ApiCollection, ApiRequest } from "@toolbox/contracts";
 import { cn } from "@/lib/utils";
 import { ContextMenu, type MenuItem } from "@/components/ui/context-menu";
@@ -43,6 +52,7 @@ export function CollectionTree({
   onRenameRequest,
   onDeleteRequest,
   onMoveRequest,
+  onImport,
 }: {
   collections: ApiCollection[];
   requests: ApiRequest[];
@@ -60,6 +70,8 @@ export function CollectionTree({
   onDeleteRequest: (request: ApiRequest) => void;
   /** 把请求挪到另一个集合（null = 未分组）。 */
   onMoveRequest: (requestId: string, collectionId: string | null) => void;
+  /** 打开 OpenAPI 导入对话框。 */
+  onImport: () => void;
 }) {
   const [closed, setClosed] = React.useState<Set<string>>(() => new Set());
   const [menu, setMenu] = React.useState<MenuState | null>(null);
@@ -119,13 +131,23 @@ export function CollectionTree({
   };
 
   return (
-    <div className="flex min-h-0 w-60 shrink-0 flex-col border-r border-border">
+    <div className="flex min-h-0 w-60 shrink-0 flex-col border-r-2 border-r-border bg-[var(--card)]/30">
       <div className="flex items-center gap-1 border-b border-border px-2 py-1.5">
         <span className="text-sm font-medium text-muted-foreground">集合</span>
+        {/* 导入 OpenAPI 紧挨在 + 按钮左边（需求 3） */}
+        <button
+          type="button"
+          onClick={onImport}
+          className="ml-auto rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          aria-label="导入 OpenAPI"
+          title="导入 OpenAPI"
+        >
+          <Upload className="h-4 w-4" />
+        </button>
         <button
           type="button"
           onClick={onCreateCollection}
-          className="ml-auto rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          className="rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           aria-label="新建集合"
           title="新建集合"
         >
@@ -287,6 +309,15 @@ export function CollectionTree({
                           icon: Copy,
                           onSelect: () => onDuplicateRequest(request),
                         },
+                        // 「移动到」直接用扁平列表列出各集合；ContextMenu 没有子菜单，
+                        // 请求数远多于集合数，摊平比塞进二级更省事。
+                        ...collections
+                          .filter((collection) => collection.id !== request.collectionId)
+                          .map((collection) => ({
+                            label: "移到「" + collection.name + "」",
+                            icon: FolderInput,
+                            onSelect: () => onMoveRequest(request.id, collection.id),
+                          })),
                         ...(request.collectionId === null
                           ? []
                           : [

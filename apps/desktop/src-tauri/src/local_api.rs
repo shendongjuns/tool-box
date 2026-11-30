@@ -563,12 +563,34 @@ fn normalize_api_client_doc(doc: &mut serde_json::Value) {
                 obj.insert(key.to_string(), serde_json::json!([]));
             }
         }
+        // 类型 / 说明是后加的可选字段：旧行缺字段时补 string 与空说明，
+        // 前端才能直接把它交给 <select> 而不必到处加 ?. 。
+        for key in ["query", "headers", "form"] {
+            if let Some(rows) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
+                for row in rows {
+                    if let Some(item) = row.as_object_mut() {
+                        item.entry("type".to_string())
+                            .or_insert_with(|| serde_json::json!("string"));
+                        item.entry("description".to_string())
+                            .or_insert_with(|| serde_json::json!(""));
+                    }
+                }
+            }
+        }
     }
     if let Some(envs) = doc.get_mut("environments").and_then(|v| v.as_array_mut()) {
         for env in envs {
             if let Some(obj) = env.as_object_mut() {
                 if !obj.get("variables").map(|v| v.is_array()).unwrap_or(false) {
                     obj.insert("variables".to_string(), serde_json::json!([]));
+                }
+                if let Some(rows) = obj.get_mut("variables").and_then(|v| v.as_array_mut()) {
+                    for row in rows {
+                        if let Some(item) = row.as_object_mut() {
+                            item.entry("type".to_string()).or_insert_with(|| serde_json::json!("string"));
+                            item.entry("description".to_string()).or_insert_with(|| serde_json::json!(""));
+                        }
+                    }
                 }
             }
         }

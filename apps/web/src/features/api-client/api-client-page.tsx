@@ -435,17 +435,8 @@ export function ApiClientPage() {
             onRenameRequest={patchRequest}
             onDeleteRequest={(request) => setPendingDelete({ kind: "request", request })}
             onMoveRequest={moveRequest}
+            onImport={() => setImportOpen(true)}
           />
-          <div className="shrink-0 border-t border-border p-1.5">
-            <Button
-              variant="ghost"
-              onClick={() => setImportOpen(true)}
-              className="w-full justify-start text-muted-foreground hover:text-foreground"
-            >
-              <Upload className="h-4 w-4" />
-              导入 OpenAPI
-            </Button>
-          </div>
         </div>
 
         <div className="flex min-h-0 flex-1 flex-col">
@@ -500,10 +491,12 @@ export function ApiClientPage() {
                   <div className="flex min-h-0 basis-[52%] flex-col overflow-hidden">
                     <RequestEditor
                       request={selected}
+                      collections={doc.collections}
                       environments={doc.environments}
                       activeEnvironmentId={doc.activeEnvironmentId}
                       sending={sending}
                       onChange={updateRequest}
+                      onMoveToGroup={(collectionId) => moveRequest(selected.id, collectionId)}
                       onSelectEnvironment={selectEnvironment}
                       onCreateEnvironment={addEnvironment}
                       onChangeEnvironment={patchEnvironment}

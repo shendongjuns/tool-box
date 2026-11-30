@@ -11,7 +11,25 @@ import { epochMs } from "./common.js";
  * 以后加字段不必再写迁移。
  */
 
-/** HTTP 方法。比后端业务接口多了 HEAD / OPTIONS。 */
+/**
+ * 参数 / 表单字段的类型标记。
+ *
+ * 这是给人看的元信息（生成文档、提示用户输入什么），真正怎么发送仍由
+ * method / bodyType 决定。没有「引用模型」：那属于接口文档里的 schema
+ * 概念，调试工具里选中它既不能预览也不会改变请求，只会让人困惑。
+ */
+export const apiParamTypeSchema = z.enum([
+  "string",
+  "integer",
+  "boolean",
+  "number",
+  "file",
+  "array",
+  "object",
+]);
+export type ApiParamType = z.infer<typeof apiParamTypeSchema>;
+
+/** HTTP 方法。 */
 export const apiMethodSchema = z.enum(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]);
 export type ApiMethod = z.infer<typeof apiMethodSchema>;
 
@@ -25,6 +43,9 @@ export const apiKeyValueSchema = z.object({
   key: z.string().max(256),
   value: z.string().max(16 * 1024),
   enabled: z.boolean(),
+  /** 可选：旧文档没有这些字段，界面上按 string / 空说明显示。 */
+  type: apiParamTypeSchema.optional(),
+  description: z.string().max(1024).optional(),
 });
 export type ApiKeyValue = z.infer<typeof apiKeyValueSchema>;
 
@@ -63,6 +84,9 @@ export const apiFormFieldSchema = z.object({
   value: z.string().max(1024),
   enabled: z.boolean(),
   kind: z.enum(["text", "file"]),
+  /** 界面上的类型标记；file 时与 kind 同步，便于在表格里直接切换。 */
+  type: apiParamTypeSchema.optional(),
+  description: z.string().max(1024).optional(),
 });
 export type ApiFormField = z.infer<typeof apiFormFieldSchema>;
 

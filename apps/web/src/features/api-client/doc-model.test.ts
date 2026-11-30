@@ -66,8 +66,14 @@ describe("构造器", () => {
     expect(createEnvironment("生产").variables).toEqual([]);
   });
 
-  it("emptyRow 默认启用", () => {
-    expect(emptyRow()).toEqual({ key: "", value: "", enabled: true });
+  it("emptyRow 默认启用、类型为 string", () => {
+    expect(emptyRow()).toEqual({
+      key: "",
+      value: "",
+      enabled: true,
+      type: "string",
+      description: "",
+    });
   });
 });
 
