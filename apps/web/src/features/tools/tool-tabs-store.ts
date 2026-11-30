@@ -26,6 +26,14 @@ export interface ToolTab {
   name: string;
   /** 最近一次激活时间，用于排序 */
   lastActiveAt: number;
+  /**
+   * 标签已关闭，但面板仍常驻挂载。
+   *
+   * 关标签只应关掉「入口」，不该把工具实例一起销毁 ——
+   * API 客户端的响应预览、编辑中的内容都在组件 state 里，
+   * 卸载就再也找不回来（用户表现为「关闭标签后无法预览」）。
+   */
+  closed?: boolean;
 }
 
 interface ToolTabsState {
@@ -54,11 +62,12 @@ export const useToolTabs = create<ToolTabsState>()((set) => ({
       const existing = state.tabs.find((tab) => tab.toolId === toolId);
 
       if (existing) {
-        // 已打开：只切换并更新活跃时间
+        // 已打开：只切换并更新活跃时间。
+        // 若之前是关闭状态，这里重新打开同一个实例，state 全部保留。
         return {
           activeId: toolId,
           tabs: state.tabs.map((tab) =>
-            tab.toolId === toolId ? { ...tab, lastActiveAt: Date.now() } : tab,
+            tab.toolId === toolId ? { ...tab, closed: false, lastActiveAt: Date.now() } : tab,
           ),
         };
       }
@@ -77,16 +86,21 @@ export const useToolTabs = create<ToolTabsState>()((set) => ({
 
   close: (toolId) =>
     set((state) => {
-      const tabs = state.tabs.filter((tab) => tab.toolId !== toolId);
-      // 关掉当前标签时，活动项转到最后一个
+      // 只标记关闭，不从数组里删掉 —— 面板保持挂载，组件 state（响应预览、
+      // 输入内容、滚动位置）不丢。标签栏只渲染未关闭的项。
+      const tabs = state.tabs.map((tab) =>
+        tab.toolId === toolId ? { ...tab, closed: true } : tab,
+      );
+      const visible = tabs.filter((tab) => !tab.closed);
+      // 关掉当前标签时，活动项转到最后一个可见标签
       const activeId =
-        state.activeId === toolId ? (tabs[tabs.length - 1]?.toolId ?? null) : state.activeId;
+        state.activeId === toolId ? (visible[visible.length - 1]?.toolId ?? null) : state.activeId;
       return { tabs, activeId };
     }),
 
   closeOthers: (toolId) =>
     set((state) => ({
-      tabs: state.tabs.filter((tab) => tab.toolId === toolId),
+      tabs: state.tabs.map((tab) => ({ ...tab, closed: tab.toolId !== toolId })),
       activeId: toolId,
     })),
 

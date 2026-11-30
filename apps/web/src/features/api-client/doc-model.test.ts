@@ -13,6 +13,7 @@ import {
   missingVars,
   newId,
   normalizeApiClientDoc,
+  paramType,
   requestsIn,
   requestsOf,
   resolveVars,
@@ -333,6 +334,28 @@ describe("旧文档兼容", () => {
       activeEnvironmentId: null,
     } as unknown as Parameters<typeof normalizeApiClientDoc>[0]);
     expect(doc.environments[0]!.variables).toEqual([]);
+  });
+
+  it("kind=file 的旧表单字段补 type=file，而不是 string", () => {
+    const doc = normalizeApiClientDoc({
+      version: 1,
+      collections: [],
+      environments: [],
+      activeEnvironmentId: null,
+      requests: [
+        request({
+          form: [{ key: "f", value: "a.txt", enabled: true, kind: "file" }] as never,
+        }),
+      ],
+    });
+    expect(doc.requests[0]!.form[0]!.type).toBe("file");
+  });
+
+  it("非法或缺失的 type 一律回退 string，null 行也不炸", () => {
+    expect(paramType(null)).toBe("string");
+    expect(paramType(undefined)).toBe("string");
+    expect(paramType({ type: "ref" as never })).toBe("string");
+    expect(paramType({ type: "integer" })).toBe("integer");
   });
 
   it("已经是新形状时保持原样，不重复造对象", () => {

@@ -183,7 +183,9 @@ export function CollectionTree({
             <br />
             在空白处右键就能新建，
             <br />
-            或者点右上角的 + 先建个集合。
+            点右上角的 + 先建个集合，
+            <br />
+            或点「导入 OpenAPI」从文档导入。
           </p>
         )}
 
@@ -309,24 +311,26 @@ export function CollectionTree({
                           icon: Copy,
                           onSelect: () => onDuplicateRequest(request),
                         },
-                        // 「移动到」直接用扁平列表列出各集合；ContextMenu 没有子菜单，
-                        // 请求数远多于集合数，摊平比塞进二级更省事。
-                        ...collections
-                          .filter((collection) => collection.id !== request.collectionId)
-                          .map((collection) => ({
-                            label: "移到「" + collection.name + "」",
-                            icon: FolderInput,
-                            onSelect: () => onMoveRequest(request.id, collection.id),
-                          })),
-                        ...(request.collectionId === null
-                          ? []
-                          : [
-                              {
-                                label: "移出集合",
-                                icon: FolderInput,
-                                onSelect: () => onMoveRequest(request.id, null),
-                              },
-                            ]),
+                        {
+                          label: "移动到",
+                          icon: FolderInput,
+                          children: [
+                            ...collections
+                              .filter((collection) => collection.id !== request.collectionId)
+                              .map((collection) => ({
+                                label: collection.name,
+                                onSelect: () => onMoveRequest(request.id, collection.id),
+                              })),
+                            ...(request.collectionId === null
+                              ? []
+                              : [
+                                  {
+                                    label: "未分组",
+                                    onSelect: () => onMoveRequest(request.id, null),
+                                  },
+                                ]),
+                          ],
+                        },
                         {
                           label: "删除",
                           icon: Trash2,

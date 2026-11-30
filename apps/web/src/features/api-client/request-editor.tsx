@@ -245,6 +245,9 @@ export function RequestEditor({
             <button
               key={item.key}
               type="button"
+              id={`req-tab-${item.key}`}
+              aria-controls={`req-panel-${item.key}`}
+              tabIndex={active ? 0 : -1}
               onClick={() => setTab(item.key)}
               aria-selected={active}
               role="tab"
@@ -269,7 +272,12 @@ export function RequestEditor({
         })}
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3">
+      <div
+        id={`req-panel-${tab}`}
+        role="tabpanel"
+        aria-labelledby={`req-tab-${tab}`}
+        className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-3"
+      >
         {tab === "params" && (
           <div className="space-y-2">
             <FieldLabel className="text-sm">查询参数</FieldLabel>
@@ -316,6 +324,9 @@ export function RequestEditor({
                     key={item.value}
                     type="button"
                     role="tab"
+                    id={`body-tab-${item.value}`}
+                    aria-controls="body-panel"
+                    tabIndex={active ? 0 : -1}
                     aria-selected={active}
                     onClick={() => onChange({ bodyType: item.value })}
                     className={cn(
@@ -334,7 +345,14 @@ export function RequestEditor({
               })}
             </div>
 
-            <BodyEditor request={request} onChange={onChange} />
+            <div
+              id="body-panel"
+              role="tabpanel"
+              aria-labelledby={`body-tab-${request.bodyType}`}
+              className="flex min-h-0 flex-1 flex-col"
+            >
+              <BodyEditor request={request} onChange={onChange} />
+            </div>
           </div>
         )}
 
@@ -418,9 +436,16 @@ function MultipartEditor({
   /** 类型改成 file 时把 kind 一起切过去；发送时才真正读文件内容。 */
   const update = (index: number, patch: Partial<ApiFormField>) => {
     const applied: Partial<ApiFormField> = { ...patch };
-    if (patch.type !== undefined) applied.kind = patch.type === "file" ? "file" : "text";
+    const current = rows[index];
+    if (patch.type !== undefined) {
+      const nextKind = patch.type === "file" ? "file" : "text";
+      applied.kind = nextKind;
+      // 文本 ↔ 文件切换时清掉旧值：文件字段的值只是文件名展示，
+      // 留着旧文本会让人以为它还会被发出去（实际发送时被跳过）。
+      if (current && current.kind !== nextKind) applied.value = "";
+    }
     if (patch.kind !== undefined)
-      applied.type = patch.kind === "file" ? "file" : paramType(rows[index] ?? { type: "string" });
+      applied.type = patch.kind === "file" ? "file" : paramType(current ?? { type: "string" });
     onChange({ form: rows.map((row, i) => (i === index ? { ...row, ...applied } : row)) });
   };
   const remove = (index: number) => {

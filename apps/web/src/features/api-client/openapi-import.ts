@@ -882,7 +882,17 @@ function buildOperationRequest(args: OperationArgs): ApiRequest {
       }
       const type = toParamType(schemaType(asRecord(parameter.schema)));
       const description = asString(parameter.description);
-      query.push(makeRow(key, parameterValue(parameter, ctx), stats, type, description));
+      // 查询参数只能按文本发送，file 类型在这里会误导用户
+      // （Swagger 2 的 in:query + type:file 是历史遗留写法）。
+      query.push(
+        makeRow(
+          key,
+          parameterValue(parameter, ctx),
+          stats,
+          type === "file" ? "string" : type,
+          description,
+        ),
+      );
     } else if (location === "header") {
       if (headers.length >= MAX_ROWS) {
         stats.droppedHeaders += 1;

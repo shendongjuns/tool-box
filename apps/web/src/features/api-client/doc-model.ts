@@ -75,9 +75,19 @@ export const PARAM_TYPES: { value: ApiParamType; label: string }[] = [
   { value: "object", label: "object" },
 ];
 
-/** 旧文档可能没有 type / description，读出来时补默认值，避免 undefined 乱入 select。 */
-export function paramType(row: { type?: ApiParamType }): ApiParamType {
-  return row.type ?? "string";
+const PARAM_TYPE_VALUES = new Set<string>(PARAM_TYPES.map((item) => item.value));
+
+/**
+ * 旧文档可能没有 type / description，读出来时补默认值，避免 undefined 乱入 select。
+ *
+ * 读边界之外也可能拿到被手工改坏的文档（本地库用户可见可改）：
+ * 行本身是 null、type 是非法值（例如手写的 "ref"）时都要兜住，
+ * 否则 paramType(null) 会抛 TypeError 让整页打不开，
+ * 非法 type 又会让保存时的 zod 校验失败。
+ */
+export function paramType(row: { type?: ApiParamType } | null | undefined): ApiParamType {
+  const value = row?.type;
+  return value && PARAM_TYPE_VALUES.has(value) ? value : "string";
 }
 
 export function createEnvironment(name: string): ApiEnvironment {
@@ -220,8 +230,11 @@ export function normalizeApiClientDoc(doc: ApiClientDoc): ApiClientDoc {
       })),
       form: (Array.isArray(request.form) ? request.form : []).map((row) => ({
         ...row,
-        type: paramType(row),
-        description: row.description ?? "",
+        // 旧文档里 kind=file 的字段可能没有 type：按 kind 推导，
+        // 免得出现「文件字段 + string 类型」的自相矛盾状态，
+        // 用户一动类型下拉就把文件字段误切成文本。
+        type: row?.kind === "file" ? "file" : paramType(row),
+        description: row?.description ?? "",
       })),
     })),
     environments: (Array.isArray(doc.environments) ? doc.environments : []).map((env) => ({

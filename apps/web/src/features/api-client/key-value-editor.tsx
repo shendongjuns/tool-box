@@ -46,8 +46,29 @@ export function KeyValueEditor({
       setDraft(emptyRow());
       return;
     }
-    onChange([...rows, { ...draft, enabled: true }]);
+    const row: ApiKeyValue = { ...draft, enabled: true };
+    // showType=false（请求头/环境变量）时不写类型与说明，
+    // 免得给不需要这些字段的地方塞进多余数据。
+    if (!showType) {
+      delete row.type;
+      delete row.description;
+    }
+    onChange([...rows, row]);
     setDraft(emptyRow());
+  };
+
+  /**
+   * 失焦时只在焦点真的离开整个草稿行才提交。
+   *
+   * 之前每一格 onBlur 都直接 commit：从名称格 Tab 到类型格时，
+   * 名称格的 blur 先把整行提交并重置草稿，后面在类型/说明格里的输入
+   * 全部落进被重置的新草稿，再一次失焦时因名称/值为空被丢弃 ——
+   * 表现为「类型和说明填了保存不上」。
+   */
+  const draftRowBlur = (event: React.FocusEvent<HTMLDivElement>) => {
+    const next = event.relatedTarget as Node | null;
+    if (next && event.currentTarget.contains(next)) return;
+    commitDraft();
   };
 
   return (
@@ -129,6 +150,7 @@ export function KeyValueEditor({
 
       {/* 尾部草稿行：任意一格有内容就回车/失焦时变成正式的一行 */}
       <div
+        onBlur={draftRowBlur}
         className={
           showType
             ? "grid grid-cols-[28px_1fr_2fr_7rem_1fr_28px] items-center gap-2"
@@ -139,7 +161,6 @@ export function KeyValueEditor({
         <Input
           value={draft.key}
           onChange={(event) => setDraft({ ...draft, key: event.target.value })}
-          onBlur={commitDraft}
           onKeyDown={(event) => {
             if (event.key === "Enter") commitDraft();
           }}
@@ -150,7 +171,6 @@ export function KeyValueEditor({
         <Input
           value={draft.value}
           onChange={(event) => setDraft({ ...draft, value: event.target.value })}
-          onBlur={commitDraft}
           onKeyDown={(event) => {
             if (event.key === "Enter") commitDraft();
           }}
@@ -163,7 +183,6 @@ export function KeyValueEditor({
             <select
               value={paramType(draft)}
               onChange={(event) => setDraft({ ...draft, type: event.target.value as ApiParamType })}
-              onBlur={commitDraft}
               aria-label="新增一项类型"
               className="h-9 min-w-0 rounded-md border border-dashed border-input bg-[var(--card)] px-1.5 text-sm outline-none focus:border-[var(--primary)]"
             >
@@ -176,7 +195,6 @@ export function KeyValueEditor({
             <Input
               value={draft.description ?? ""}
               onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-              onBlur={commitDraft}
               onKeyDown={(event) => {
                 if (event.key === "Enter") commitDraft();
               }}

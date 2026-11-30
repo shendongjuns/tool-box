@@ -22,9 +22,11 @@ export function ToolTabs() {
 
   const inTools = pathname.startsWith("/tools/");
   const activeId = inTools ? decodeURIComponent(pathname.slice("/tools/".length)) : null;
+  // 已关闭的标签只是面板还挂着保状态，不再显示在标签栏
+  const visibleTabs = tabs.filter((tab) => !tab.closed);
 
-  // 不在工具区、或没有标签时不占位
-  if (!inTools || tabs.length === 0) return null;
+  // 不在工具区、或没有可见标签时不占位
+  if (!inTools || visibleTabs.length === 0) return null;
 
   const activate = (toolId: string) => {
     void navigate({ to: "/tools/$toolId", params: { toolId } });
@@ -41,7 +43,7 @@ export function ToolTabs() {
        */
       className="flex h-8 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
     >
-      {tabs.map((tab) => {
+      {visibleTabs.map((tab) => {
         const tool = findTool(tab.toolId);
         const isActive = tab.toolId === activeId;
 
@@ -83,7 +85,7 @@ export function ToolTabs() {
                 close(tab.toolId);
                 // 关掉当前标签时要导航走，否则路由停在已关闭的工具上
                 if (wasActive) {
-                  const remaining = tabs.filter((item) => item.toolId !== tab.toolId);
+                  const remaining = visibleTabs.filter((item) => item.toolId !== tab.toolId);
                   const next = remaining[remaining.length - 1];
                   if (next) {
                     void navigate({ to: "/tools/$toolId", params: { toolId: next.toolId } });

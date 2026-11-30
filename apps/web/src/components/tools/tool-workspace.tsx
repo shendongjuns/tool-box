@@ -48,7 +48,14 @@ export function ToolWorkspace() {
      *
      * 标签栏不在这里（已移到顶栏），所以这个容器只负责摆放面板。
      */
-    <div className="relative flex min-h-0 flex-1 flex-col">
+    <div
+      className={cn(
+        "relative flex min-h-0 flex-1 flex-col",
+        // 离开 /tools/* 时用 CSS 隐藏整个容器（而不是卸载），
+        // 面板实例与 DOM 仍在，状态不丢，同时不占布局空间。
+        activeId === null && "hidden",
+      )}
+    >
       {tabs.map((tab) => (
         <div
           key={tab.toolId}

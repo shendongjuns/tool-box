@@ -147,8 +147,11 @@ function ContentArea({ children }: { children: React.ReactNode }) {
 }
 
 function ToolArea() {
-  const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const inTools = pathname.startsWith("/tools/");
-  if (!inTools) return null;
+  /*
+   * 工具面板必须常驻挂载，不能因为路由离开 /tools/* 就卸载 ——
+   * API 客户端的响应预览、各工具的输入与滚动位置都活在组件 state 里。
+   * 关闭标签只是隐藏入口（见 tool-tabs-store 的 closed 标记），
+   * 面板本身继续挂在这里，活动项由 pathname 决定（见 tool-workspace）。
+   */
   return <ToolWorkspace />;
 }

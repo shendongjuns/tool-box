@@ -569,8 +569,16 @@ fn normalize_api_client_doc(doc: &mut serde_json::Value) {
             if let Some(rows) = obj.get_mut(key).and_then(|v| v.as_array_mut()) {
                 for row in rows {
                     if let Some(item) = row.as_object_mut() {
+                        // form 里的 file 字段按 kind 推导类型，避免出现
+                        // 「文件字段 + string 类型」的自相矛盾状态。
+                        let kind = item.get("kind").and_then(|v| v.as_str());
+                        let default_type = if key == "form" && kind == Some("file") {
+                            "file"
+                        } else {
+                            "string"
+                        };
                         item.entry("type".to_string())
-                            .or_insert_with(|| serde_json::json!("string"));
+                            .or_insert_with(|| serde_json::json!(default_type));
                         item.entry("description".to_string())
                             .or_insert_with(|| serde_json::json!(""));
                     }
