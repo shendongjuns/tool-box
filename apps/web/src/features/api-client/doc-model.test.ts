@@ -289,12 +289,12 @@ describe("集合分组", () => {
 
 describe("旧文档兼容", () => {
   /*
-   * 2.3.0 时期的请求没有 form 字段。桌面端本地数据源走 Rust 内嵌 HTTP，
+   * 旧版本的请求没有 form 字段。桌面端本地数据源走 Rust 内嵌 HTTP，
    * 它只做最低限度的形状校验，会把旧文档原样吐回来 —— 渲染时
    * request.form.filter(...) 直接抛 Cannot read properties of undefined。
    * 服务端代发那条路恰好过 zod 的 .default([])，所以只在桌面端复现。
    */
-  it("2.3.0 的旧请求补上 form/query/headers", () => {
+  it("旧版本的请求补上 form/query/headers", () => {
     const legacy = {
       version: 1 as const,
       collections: [],

@@ -207,7 +207,7 @@ export function methodTone(method: ApiMethod): string {
  *
  * 这是读边界，不是写边界：服务端代发那条路会过 zod 的 .default([])，
  * 但桌面端本地数据源走 Rust 内嵌的 tiny_http，它只做最低限度的形状校验，
- * 2.3.0 时期存下的请求没有 form 字段 —— 直接渲染会在
+ * 旧版本存下的请求没有 form 字段 —— 直接渲染会在
  * request.form.filter(...) 上崩掉整个页面（Cannot read properties of
  * undefined (reading filter)）。兼容旧文档就在这里统一补默认值，
  * 不要在每个组件里各写一遍 ?. 。
